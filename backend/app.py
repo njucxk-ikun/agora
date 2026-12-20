@@ -1,0 +1,197 @@
+from contextlib import asynccontextmanager
+import asyncio
+from fastapi import FastAPI, Request, HTTPException
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from .contracts import Project, Task, Settings, Credential
+from .engine import Engine
+from .store import ROOT, Store
+from .service import Service
+from .workspace import clean
+from secrets import token_urlsafe, compare_digest
+from .catalog import TOOLS, Bind, Root, Adoption, Brief, AllowWeb
+
+
+def create_app(path=None, port=8756):
+    engine = Engine(Store(path or ROOT / "data/agora.sqlite"))
+    token_path = engine.store.path.parent / f"bridge-{port}.token"
+    service = Service(engine)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        temp = token_path.with_suffix(".tmp")
+        temp.write_text(app.state.bridge_token, encoding="ascii")
+        temp.chmod(0o600)
+        temp.replace(token_path)
+        yield
+        if (
+            token_path.is_file()
+            and token_path.read_text("ascii") == app.state.bridge_token
+        ):
+            token_path.unlink()
+        tasks = [
+            j for j in (*engine.jobs.values(), *engine.asides.values()) if not j.done()
+        ]
+        for job in tasks:
+            job.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.engine = engine
+    app.state.service = service
+
+    @app.middleware("http")
+    async def local_only(req: Request, call_next):
+        host = req.headers.get("host", "")
+        origin = req.headers.get("origin")
+        if req.url.path.startswith("/api/bridge/") and not compare_digest(
+            req.headers.get("authorization", "").encode(),
+            f"Bearer {app.state.bridge_token}".encode(),
+        ):
+            return JSONResponse({"detail": "MCP 本地验证失败。"}, 403)
+        if (
+            host.split(":")[0] != "127.0.0.1"
+            or (origin and origin != f"http://{host}")
+            or req.headers.get("sec-fetch-site") == "cross-site"
+            or (req.method != "GET" and req.headers.get("x-agora") != "1")
+        ):
+            return JSONResponse({"detail": "仅允许本机同源请求"}, 403)
+        size = req.headers.get("content-length", "0")
+        if not size.isdecimal() or len(size) > 9 or int(size) > 512000:
+            return JSONResponse({"detail": "请求过长"}, 413)
+        response = await call_next(req)
+        response.headers.update(
+            {
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "no-store",
+                "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; img-src 'self' data:; base-uri 'none'; form-action 'self'",
+            }
+        )
+        return response
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(req, exc):
+        return JSONResponse({"detail": "输入无效，请检查长度、模型和预算设置。"}, 422)
+
+    @app.exception_handler(ValueError)
+    async def rejected(req, exc):
+        return JSONResponse({"detail": str(exc)}, 400)
+
+    @app.get("/api/state")
+    async def state():
+        return dict(
+            projects=engine.store.projects(),
+            tasks=sorted(
+                engine.tasks.values(), key=lambda t: t["created"], reverse=True
+            ),
+            settings=engine.cfg,
+            status=engine.providers.status(),
+            rev=engine.rev,
+            bridge_last=service.last,
+        )
+
+    @app.get("/api/events")
+    async def events(request: Request):
+        async def stream():
+            last = -1
+            ping = 0
+            while not await request.is_disconnected():
+                if last != engine.rev:
+                    last = engine.rev
+                    yield f"data: {last}\n\n"
+                elif ping % 40 == 0:
+                    yield ": ping\n\n"
+                ping += 1
+                await asyncio.sleep(0.35)
+
+        return StreamingResponse(stream(), media_type="text/event-stream")
+
+    @app.post("/api/projects")
+    async def project(spec: Project):
+        key = engine.store.project(clean(spec.name, engine.providers))
+        engine.rev += 1
+        return {"id": key}
+
+    @app.post("/api/tasks")
+    async def start(spec: Task):
+        return {"id": engine.start(spec)["id"]}
+
+    @app.post("/api/bridge/{name}")
+    async def bridge_call(name: str, request: Request):
+        if name not in TOOLS:
+            raise HTTPException(404, "未找到此工具")
+        return await service.call(name, await request.json())
+
+    @app.get("/api/diagnostics")
+    async def diagnostics():
+        return dict(
+            tools=list(TOOLS),
+            active=len(engine.jobs),
+            last=service.last,
+            version="0.3",
+            service="loopback",
+        )
+
+    @app.get("/api/dashboard/{project}")
+    async def dashboard(project: str, offset: int = 0):
+        service.archive.project(project)
+        return service.dashboard(project, max(0, min(offset, 100000)))
+
+    @app.post("/api/dashboard/bind")
+    async def bind_workspace(spec: Bind):
+        key = service.archive.bind(spec.project, clean(spec.path, engine.providers))
+        engine.rev += 1
+        return dict(id=key)
+
+    @app.post("/api/dashboard/revoke")
+    async def revoke_workspace(spec: Root):
+        service.archive.revoke(spec.project, spec.root)
+        engine.rev += 1
+        return {"ok": True}
+
+    @app.post("/api/dashboard/brief")
+    async def save_brief(spec: Brief):
+        service.archive.brief(spec.project, clean(spec.text, engine.providers))
+        engine.rev += 1
+        return {"ok": True}
+
+    @app.post("/api/dashboard/allow-web")
+    async def allow_web(spec: AllowWeb):
+        service.archive.set_web_allowance(spec.project, spec.calls)
+        engine.rev += 1
+        return {"remaining": spec.calls}
+
+    @app.post("/api/dashboard/adopt")
+    async def adopt(spec: Adoption):
+        item = engine.tasks.get(spec.task)
+        if not item or item["project"] != spec.project:
+            raise HTTPException(404, "任务不存在")
+        engine.adopt(item, spec.note)
+        return {"ok": True}
+
+    @app.post("/api/tasks/{key}/{action}")
+    async def control(key: str, action: str):
+        if key not in engine.tasks:
+            raise HTTPException(404, "未找到该任务")
+        engine.control(engine.tasks[key], action)
+        return {"id": key}
+
+    @app.post("/api/settings")
+    async def settings(spec: Settings):
+        engine.cfg = spec.model_dump()
+        engine.store.configure(engine.cfg)
+        engine.rev += 1
+        return {"ok": True}
+
+    @app.post("/api/credential")
+    async def credentials(spec: Credential):
+        engine.providers.session[spec.provider] = spec.value
+        engine.rev += 1
+        return {"ok": True}
+
+    app.state.bridge_token = token_urlsafe(36)
+    dist = ROOT / "frontend/dist"
+    if dist.is_dir():
+        app.mount("/", StaticFiles(directory=dist, html=True), name="ui")
+    return app

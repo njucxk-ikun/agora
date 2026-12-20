@@ -1,0 +1,16 @@
+/key/
+/data/
+/.venv/
+/.work/
+/.env*
+/.codex/config.toml
+**/__pycache__/
+*.pyc
+.pytest_cache/
+node_modules/
+dist/
+*.log
+*.db*
+*.sqlite*
+*.tsbuildinfo
+*.local

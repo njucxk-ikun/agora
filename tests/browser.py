@@ -1,0 +1,78 @@
+import os
+import tempfile
+import subprocess
+import threading
+import time
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import uvicorn
+from backend.app import create_app
+
+with tempfile.TemporaryDirectory() as d:
+    root = Path(d) / "literature"
+    root.mkdir()
+    (root / "study.txt").write_text(
+        "Fictional interview. Managers coordinate through weekly meetings.",
+        encoding="utf-8",
+    )
+    app = create_app(Path(d) / "ui.sqlite", port=8767)
+
+    from backend.catalog import Dispatch
+
+    engine = app.state.engine
+    engine.providers.session["deepseek"] = "offline-stand-in"
+    project = engine.store.projects()[0]["id"]
+    engine.cfg["observer"] = "off"
+    source = engine.archive.record(
+        project,
+        dict(
+            title="虚构访谈",
+            kind="text",
+            locator="L1–L1",
+            excerpt="虚构经理下属人数由5人增加到7人",
+        ),
+    )
+    engine.dispatch(
+        Dispatch(
+            project=project,
+            worker="deepseek",
+            request_id="browser-approval",
+            goal="复核访谈中的混淆变量",
+            reason="独立核查",
+            acceptance="标记反例",
+            sources=[source["id"]],
+            confirm=True,
+        )
+    )
+    engine.cfg["observer"] = "deepseek"
+
+    async def offline(provider, role, sys, msg, cfg, demo):
+        if not demo:
+            assert provider == "deepseek" and role == "deepseek"
+            assert "虚构经理" in msg
+            return "同期扩招是另一种解释", "fixture", {"input": 88, "output": 9}
+        from backend.providers import Providers
+
+        return await Providers().call(provider, role, sys, msg, cfg, True)
+
+    app.state.engine.providers.call = offline
+    server = uvicorn.Server(
+        uvicorn.Config(app, host="127.0.0.1", port=8767, log_level="error")
+    )
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        for _ in range(80):
+            if server.started:
+                break
+            time.sleep(0.1)
+        assert server.started
+        Path(".work").mkdir(exist_ok=True)
+        env = os.environ.copy()
+        env["AGORA_TEST_ROOT"] = str(root)
+        subprocess.run(["node", "frontend/browser-test.mjs"], check=True, env=env)
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)
