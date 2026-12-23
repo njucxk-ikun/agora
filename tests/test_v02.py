@@ -161,6 +161,36 @@ def test_dashboard_json_mutations_and_project_isolation(tmp_path):
     assert restored.state.engine.cfg["limit"] == 30
 
 
+def test_v1_shared_memory_workspace_and_natural_work_order(tmp_path):
+    async def run():
+        engine, service = setup(tmp_path)
+        project = engine.store.projects()[0]["id"]
+        memory = await service.call(
+            "memory_get", {"project": project, "query": "研究工作习惯"}
+        )
+        assert "Codex" in memory["context"]
+        workspace = await service.call("workspace_get", {"project": project, "ensure": True})
+        assert workspace["root_id"] and workspace["folders"]
+        order = await service.call(
+            "work_order",
+            {
+                "project": project,
+                "request_id": "v1-order-test",
+                "goal": "完成一份自然语言执行摘要",
+                "worker": "auto",
+                "confirm": True,
+            },
+        )
+        assert order["status"] == "waiting_approval"
+        assert order["routing"]["selected"] in ("deepseek", "kimi")
+        await service.call(
+            "mission_control",
+            {"project": project, "mission_id": order["mission_id"], "action": "cancel"},
+        )
+
+    asyncio.run(run())
+
+
 def test_workspace_allowlist_and_sources(tmp_path):
     root = tmp_path / "lit"
     root.mkdir()

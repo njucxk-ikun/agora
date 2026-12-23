@@ -28,6 +28,19 @@ try {
   await page.getByText(root, { exact: true }).waitFor({ state: "hidden" });
   await page.reload();
   await page.getByRole("button", { name: "授权只读目录" }).waitFor();
+  await page
+    .locator(".missionList")
+    .getByText("Synthetic mission UI verification task", { exact: true })
+    .waitFor();
+  await page
+    .locator(".missionDetail")
+    .getByText(/A second cause is plausible/)
+    .waitFor();
+  await page
+    .locator(".missionDetail")
+    .getByText(/identify alternative cause · 通过/)
+    .waitFor();
+  await page.getByText(/^report\.md · \d+ bytes$/).waitFor();
   await page.screenshot({ path: ".work/dashboard.png" });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: ".work/dashboard-mobile.png" });
@@ -85,7 +98,7 @@ try {
   await button("关闭").click();
   assert.deepEqual(errors, []);
   console.log(
-    "PASS browser: create, demo, approval, final, private comment opt-in, history and mobile.",
+    "PASS browser: multi-step mission report, acceptance, artifact, approval, demo, history and mobile.",
   );
 } finally {
   await browser.close();

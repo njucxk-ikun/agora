@@ -143,7 +143,9 @@ class Web:
         self.cache = {}
         self.pending = set()
 
-    async def lookup(self, project, provider, query, archive, activity):
+    async def lookup(
+        self, project, provider, query, archive, activity, *, reserve=None
+    ):
         if provider == "fetch":
             url(query)
         key = (project, provider, query)
@@ -158,7 +160,9 @@ class Web:
             credential = self.providers.key("kimi")
             if not credential:
                 raise ValueError("Kimi 未配置。")
-            if not self.archive.consume_web_allowance(project):
+            if reserve:
+                reserve()
+            elif not self.archive.consume_web_allowance(project):
                 raise ValueError(
                     "付费搜索与抓取未授权或已达到上限。请在后台设置本次额度。"
                 )

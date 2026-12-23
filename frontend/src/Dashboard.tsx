@@ -13,6 +13,7 @@ import {
   Feather,
 } from "lucide-react";
 import { Landscape } from "./Art";
+import { MissionPanel } from "./Missions";
 import { date, post, statuses, names, active, fmt } from "./types";
 import type { State, Task } from "./types";
 import "./dashboard.css";
@@ -44,6 +45,8 @@ type Info = {
     state: string;
     provider?: string;
   }[];
+  memory?: { root: string; files: { key: string; name: string; bytes: number }[] };
+  workspace?: { path: string; folders: string[]; root_id?: string };
 };
 const tools: Record<string, string> = {
   project_list: "列出项目",
@@ -60,6 +63,13 @@ const tools: Record<string, string> = {
   agent_result: "取回候选稿",
   job_control: "控制任务",
   note_get: "读取已采纳评论",
+  mission_start: "下达多步任务",
+  mission_status: "查看任务状态",
+  mission_result: "读取任务结果",
+  mission_control: "控制多步任务",
+  work_order: "自然语言工作令",
+  memory_get: "读取共享记忆",
+  workspace_get: "查看默认工作区",
 };
 const kinds: Record<string, string> = {
   text: "原文",
@@ -178,9 +188,50 @@ export function Dashboard({
         })}
       </div>
       <section>
+        <MissionPanel
+          project={project}
+          items={state.missions || []}
+          rev={state.rev}
+          fail={fail}
+          refresh={refresh}
+        />
+      </section>
+      {info.workspace && (
+        <section>
+          <h3 className="row">
+            <FolderLock />
+            Agora v1 默认工作区
+            <span className="stretch" />
+            <small>主控工作现场</small>
+          </h3>
+          <div className="droot">
+            <code>{info.workspace.path}</code>
+          </div>
+          <small>
+            {info.workspace.folders.join(" · ")}。执行者只继承工作令明确需要的目录和工具权限。
+          </small>
+        </section>
+      )}
+      {info.memory && (
+        <section>
+          <h3 className="row">
+            <BookOpen />
+            共享记忆
+            <span className="stretch" />
+            <small>按任务相关性注入</small>
+          </h3>
+          <div className="droot">
+            <span>{info.memory.files.map((f) => f.name).join(" · ")}</span>
+          </div>
+          <small>
+            用户、人格、工作习惯和长期工作记忆由主控按需读取。记忆只提供背景，不替代当前指令或来源证据。
+          </small>
+        </section>
+      )}
+      <section>
         <h3 className="row">
           <Activity />
-          任务动态
+          快速流程任务
           <span className="stretch" />
           <button onClick={settings}>
             <Settings2 />
@@ -253,7 +304,7 @@ export function Dashboard({
         >
           <input
             aria-label="研究目录路径"
-            placeholder={"例如 F:\\研究\\组织变革"}
+            placeholder={"例如 C:/path/to/research"}
             value={path}
             onChange={(e) => folder(e.target.value)}
             maxLength={480}
@@ -304,7 +355,7 @@ export function Dashboard({
         </h3>
         {info.sources.length === 0 && (
           <p className="dempty">
-              读取文件、登记工作区摘录或检索后，这里会保存来源定位和原文片段。
+            读取文件、登记工作区摘录或检索后，这里会保存来源定位和原文片段。
           </p>
         )}
         {info.sources.map((s) => (

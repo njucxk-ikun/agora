@@ -149,6 +149,7 @@ def search(root, query, offset):
     folder = base(root)
     deadline = time.monotonic() + 2
     found = []
+    directories = []
     visited = 0
     pending = [folder]
     truncated = False
@@ -175,6 +176,8 @@ def search(root, query, offset):
                     except (ValueError, OSError):
                         continue
                     if stat.S_ISDIR(info.st_mode):
+                        if p != folder and len(rel) <= 500:
+                            directories.append(rel)
                         if len(p.parts) - len(folder.parts) < 12:
                             pending.append(p)
                     elif (
@@ -190,6 +193,7 @@ def search(root, query, offset):
     found.sort(key=str.casefold)
     return dict(
         files=found[offset : offset + 20],
+        directories=sorted(directories, key=str.casefold)[:100],
         next=offset + 20 if len(found) > offset + 20 else None,
         scan_limited=truncated,
     )
@@ -291,3 +295,46 @@ def read(root, spec, providers):
         offset=spec.offset,
         next=spec.offset + LIMIT if len(text) > spec.offset + LIMIT else None,
     )
+
+
+def write(root, spec, providers):
+    """Write only to an Agora-managed work root, never to a research root."""
+    raw = spec.path.replace("\\", "/")
+    parts = raw.split("/")
+    if (
+        len(parts) < 2
+        or len(parts) > 12
+        or parts[0].casefold() not in {"scratch", "projects", "outputs"}
+        or not all(allowed(part) for part in parts)
+        or PureWindowsPath(raw).anchor
+        or PureWindowsPath(raw).suffix.lower() not in EXTENSIONS - {".pdf"}
+    ):
+        raise ValueError("只能在默认工作区的 scratch、projects 或 outputs 中写入支持的文本文件。")
+    body = clean(spec.content, providers)
+    if not body.strip() or "\0" in body:
+        raise ValueError("写入内容为空或格式不合法。")
+    folder = base(root)
+    parent = folder.joinpath(*parts[:-1])
+    target = folder.joinpath(*parts)
+    try:
+        node = folder
+        for part in parts[:-1]:
+            node = node / part
+            check_node(node)
+        if not parent.resolve(strict=True).is_relative_to(folder.resolve(strict=True)):
+            raise ValueError(DENIED)
+        if target.exists():
+            check_node(target)
+        tmp = target.with_name(target.name + ".tmp")
+        tmp.write_text(body, encoding="utf-8")
+        tmp.replace(target)
+        check_node(target)
+    except (OSError, UnicodeError, RuntimeError):
+        raise ValueError("默认工作区写入失败。") from None
+    data = body.encode("utf-8")
+    return {
+        "path": "/".join(parts),
+        "bytes": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "kind": "workspace_write",
+    }

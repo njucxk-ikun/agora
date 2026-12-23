@@ -1,5 +1,7 @@
 /key/
 /data/
+/memory/
+/workspace/
 /.venv/
 /.work/
 /.env*

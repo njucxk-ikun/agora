@@ -215,7 +215,7 @@ function App() {
     <aside className={"left " + (left ? "opened" : "")}>
       <div className="brand">
         <Mark />
-        Agora <span>v0.2</span>
+        Agora <span>v1.0 MVP</span>
       </div>
       <button className="new" onClick={reset}>
         <Layers3 />

@@ -83,6 +83,35 @@ class Providers:
             **{name: bool(self.key(name)) for name in FILES},
         }
 
+    async def turn(self, provider, model, payload, limit):
+        """One external request. Round trips never need private reasoning fields."""
+        key = self.key(provider)
+        if not key:
+            raise ServiceError("模型未配置。")
+        body = dict(payload, model=model, stream=False)
+        if provider == "deepseek":
+            body.update(max_tokens=limit, reasoning_effort="low")
+        else:
+            body["max_completion_tokens"] = limit
+            if model.startswith("kimi-k3"):
+                body["reasoning_effort"] = "low"
+        try:
+            async with httpx.AsyncClient(timeout=150, follow_redirects=False) as client:
+                res = await client.post(
+                    HOSTS[provider],
+                    json=body,
+                    headers={"Authorization": "Bearer " + key},
+                )
+            if res.status_code != 200:
+                raise ServiceError(
+                    f"模型请求失败 HTTP {res.status_code}，请核实模型、参数与账单。"
+                )
+            return normalize_turn(res.json())
+        except (httpx.HTTPError, OSError) as exc:
+            raise ServiceError("连接中断，计费情况待核查。") from exc
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise ServiceError("响应格式异常，未重新发送。") from exc
+
     async def call(self, provider, role, system, prompt, cfg, demo):
         if demo:
             await asyncio.sleep(0.65)
@@ -159,6 +188,45 @@ class Providers:
             raise ServiceError("连接失败或超时，请核对网络与账单。") from exc
         except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
             raise ServiceError("服务响应格式异常。") from exc
+
+
+def normalize_turn(obj):
+    usage = obj.get("usage") or {}
+    tokens = {}
+    for key, alias in (
+        ("input_tokens", "prompt_tokens"),
+        ("output_tokens", "completion_tokens"),
+    ):
+        v = usage.get(alias, usage.get(key))
+        if type(v) is int and v >= 0:
+            tokens[key] = v
+    result = dict(tokens=tokens if len(tokens) == 2 else {}, actions=[], error="")
+    try:
+        choice = obj["choices"][0]
+        msg = choice["message"]
+        if choice["finish_reason"] not in ("stop", "tool_calls", "function_call"):
+            result["error"] = "输出截断或被拒绝，请核对单轮预算。"
+            return result
+        calls = msg.get("tool_calls") or []
+        if not calls and msg.get("function_call"):
+            calls = [{"function": msg["function_call"]}]
+        if not calls:
+            # Some compatible endpoints return the submit body directly.
+            if choice["finish_reason"] != "stop":
+                raise ValueError()
+            calls = [{"function": {"name": "submit", "arguments": msg["content"]}}]
+        if not 1 <= len(calls) <= 6:
+            raise ValueError()
+        for item in calls:
+            fn = item["function"]
+            data = fn["arguments"]
+            args = json.loads(data) if isinstance(data, str) else data
+            if not isinstance(args, dict) or not isinstance(fn["name"], str):
+                raise ValueError()
+            result["actions"].append(dict(name=fn["name"], args=args))
+    except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+        result.update(error="模型没有返回完整的工具调用或结构化交付。", actions=[])
+    return result
 
 
 async def codex(prompt):

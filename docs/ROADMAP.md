@@ -20,5 +20,22 @@
 - DSH/Kimi Code/ChatGPT Work 单独记录兼容性，未实测客户端不标为已支持。
 - 本地模拟测试不调用 DeepSeek/Kimi API。Codex 自定义端点的有限工具选择测试按本轮授权执行。
 
+## v0.5 · 多步执行与 Codex 管理，已实现并完成基础验证
+- DeepSeek/Kimi 在任务级许可和预算内执行多轮工具调用，交付研究成果或代码补丁。
+- Codex 创建任务合同、委派一个或两个工作包、检查来源与验收结果，并保留原对话交付。
+- 增加任务级预算、事件、来源关联、产物和恢复机制。
+- 保留现有 API 适配器。DSH/Kimi Code 不属于此轮实施范围。
+- 详细设计见 [PLAN-v0.5](PLAN-v0.5.md)。
+
 ## 后续方向
 以现实任务反馈确定插件合同、记忆、更多文件格式、数据分析、备份、动态路由和更深的任务管理。采用少量可验证能力，避免为了多 Agent 而重复调度。
+
+## Agora v1 · MVP 已实现，继续演进
+
+Agora v1 的目标是成为 Codex 的统一执行后台和长期记忆层。Codex 负责理解目标、转译委托、听取汇报和最终判断。DeepSeek、Kimi、DSH、Kimi Code、Codex worker 和后续插件在授权工作区内自主完成连续任务。固定工作包格式、单轮单工具和任意的小额调用上限不再作为业务层架构。共享记忆、默认工作区和自然语言工作令的 MVP 已实现，provider registry、任务图和更多客户端列入后续主线。
+
+完整方案见 [Agora v1 工程计划](PLAN-AGORA-v1.md)。
+
+## v0.5 实施与基础联调状态
+
+多步工作包、任务预算、存储迁移、受限工具 Broker、MCP 合同和 Dashboard 已实现。项目路由规则已更新为以 `mission_start` 管理多步任务，并保留单次 `agent_dispatch`。离线、浏览器和真实 provider 验证状态记录在 [VALIDATION.md](VALIDATION.md)。DSH 和 Kimi Code 仍不在当前实现范围内。

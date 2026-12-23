@@ -24,7 +24,7 @@ class Store:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.db() as conn:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
-            if version > 3:
+            if version > 4:
                 raise RuntimeError("数据库需要更高版本的 Agora")
             if version == 0:
                 conn.executescript(
@@ -37,6 +37,10 @@ class Store:
             if version < 3:
                 conn.executescript(
                     (ROOT / "migrations/003.sql").read_text(encoding="utf-8-sig")
+                )
+            if version < 4:
+                conn.executescript(
+                    (ROOT / "migrations/004.sql").read_text(encoding="utf-8-sig")
                 )
             conn.execute(
                 "UPDATE activity SET state='interrupted' WHERE state='running'"
@@ -70,7 +74,7 @@ class Store:
     def save(self, t):
         with self.db() as c:
             c.execute(
-                """INSERT INTO runs VALUES(?,?,?,?) ON CONFLICT(id)
+                """INSERT INTO runs(id,project,created,body) VALUES(?,?,?,?) ON CONFLICT(id)
                 DO UPDATE SET body=excluded.body""",
                 (
                     t["id"],
@@ -84,7 +88,9 @@ class Store:
         with self.db() as c:
             return [
                 json.loads(row[0])
-                for row in c.execute("SELECT body FROM runs ORDER BY created DESC")
+                for row in c.execute(
+                    "SELECT body FROM runs WHERE mission_id IS NULL ORDER BY created DESC"
+                )
             ]
 
     def settings(self):

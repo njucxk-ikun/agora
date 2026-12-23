@@ -349,7 +349,28 @@ export function SettingsPanel({
           />
         </label>
       </div>
-      <small>按单项任务计数，最多 30 次主模型调用，与付费网页请求额度分开计算。</small>
+      <label>
+        多步任务默认预算
+        <select
+          value={cfg.mission_profile}
+          onChange={(e) =>
+            update({
+              mission_profile: e.target.value as Config["mission_profile"],
+            })
+          }
+        >
+          <option value="standard">
+            标准 · 12 轮 / 12,000 输出 / 5 次付费检索
+          </option>
+          <option value="deep">
+            深度 · 24 轮 / 32,000 输出 / 10 次付费检索
+          </option>
+        </select>
+      </label>
+      <small>
+        各工作包共享任务总额度，最多 30
+        轮。付费网页请求还受项目余额限制。仅向获准使用的工具开放。
+      </small>
       <small>
         旁观者可能将任务片段或任一已授权研究目录的少量摘录发送给所选模型。发呆或沉默不影响研究进度。修改对新任务生效，失败重试同步主预算与模型名。
       </small>

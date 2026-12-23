@@ -2,13 +2,17 @@ from contextlib import asynccontextmanager
 import asyncio
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse, Response
+from urllib.parse import quote
+from .mission_contracts import DashboardAction
+from . import mission_views
 from fastapi.staticfiles import StaticFiles
 from .contracts import Project, Task, Settings, Credential
 from .engine import Engine
 from .store import ROOT, Store
 from .service import Service
 from .workspace import clean
+from .default_workspace import ensure as ensure_workspace
 from secrets import token_urlsafe, compare_digest
 from .catalog import TOOLS, Bind, Root, Adoption, Brief, AllowWeb
 
@@ -31,7 +35,13 @@ def create_app(path=None, port=8756):
         ):
             token_path.unlink()
         tasks = [
-            j for j in (*engine.jobs.values(), *engine.asides.values()) if not j.done()
+            j
+            for j in (
+                *engine.jobs.values(),
+                *engine.asides.values(),
+                *service.runtime.jobs.values(),
+            )
+            if not j.done()
         ]
         for job in tasks:
             job.cancel()
@@ -86,6 +96,7 @@ def create_app(path=None, port=8756):
                 engine.tasks.values(), key=lambda t: t["created"], reverse=True
             ),
             settings=engine.cfg,
+            missions=mission_views.listing(service.runtime),
             status=engine.providers.status(),
             rev=engine.rev,
             bridge_last=service.last,
@@ -127,11 +138,44 @@ def create_app(path=None, port=8756):
     async def diagnostics():
         return dict(
             tools=list(TOOLS),
-            active=len(engine.jobs),
+            active=len(engine.jobs) + len(service.runtime.jobs) + len(engine.asides),
             last=service.last,
-            version="0.3",
+            version="1.0-mvp",
             service="loopback",
         )
+
+    @app.get("/api/memory/{project}")
+    async def memory(project: str, query: str = ""):
+        return await service.call("memory_get", {"project": project, "query": query})
+
+    @app.get("/api/workspace/{project}")
+    async def workspace_info(project: str):
+        return await service.call("workspace_get", {"project": project, "ensure": True})
+
+    @app.get("/api/missions/{project}/{mid}")
+    async def mission(project: str, mid: str, before: int | None = None):
+        rt = service.runtime
+        return mission_views.detail(rt, rt.get(project, mid), 50, before, full=True)
+
+    @app.post("/api/missions/control")
+    async def manage(spec: DashboardAction):
+        return mission_views.overview(service.runtime.control(spec))
+
+    @app.get("/api/missions/{project}/{mid}/files/{aid}")
+    async def download(project: str, mid: str, aid: str):
+        rt = service.runtime
+        meta, text = rt.ledger.read(rt.get(project, mid), aid)
+        name = quote(meta["name"], safe="")
+        return Response(
+            text.encode(),
+            media_type="application/octet-stream",
+            headers={"Content-Disposition": f"attachment; filename*=UTF-8''{name}"},
+        )
+
+    @app.get("/api/activity/{project}")
+    async def activity(project: str, offset: int = 0):
+        service.archive.project(project)
+        return service.archive.history(project, max(0, min(offset, 100000)))
 
     @app.get("/api/dashboard/{project}")
     async def dashboard(project: str, offset: int = 0):
@@ -181,6 +225,8 @@ def create_app(path=None, port=8756):
     async def settings(spec: Settings):
         engine.cfg = spec.model_dump()
         engine.store.configure(engine.cfg)
+        if spec.default_workspace:
+            service.default_workspace = ensure_workspace(spec.default_workspace)
         engine.rev += 1
         return {"ok": True}
 

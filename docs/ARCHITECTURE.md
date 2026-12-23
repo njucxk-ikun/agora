@@ -1,46 +1,57 @@
-# Agora 架构 · v0.3
+# Agora 架构 · v1.0 MVP
 
-## 一套本地事实来源
+## 本机服务
 
-Windows 上的模块化单体，用 FastAPI、SQLite、React/TypeScript。Agora 服务监听 `127.0.0.1`。浏览器 dashboard 和 MCP stdio 桥都通过 FastAPI 操作同一项目、任务和来源状态。
+Agora 是 Windows 上的模块化单体，由 FastAPI、SQLite 和 React/TypeScript 构成，默认监听 `127.0.0.1`。Codex 通过 stdio MCP bridge 使用服务，Dashboard 调用同一后端并显示项目、单步委派和多步任务。启动器在需要时启动 loopback 服务。
 
-- `backend/catalog.py` 定义固定 MCP 工具及严格输入模型。
-- `backend/bridge.py` 通过随机本机令牌转发到 `/api/bridge/*`。
-- `backend/local.py` 在全局 MCP 启动时确保 loopback 服务已运行。
-- `backend/service.py` 统一执行项目核验、授权、工具调用记录与结果限幅。
-- `backend/workspace.py` 做根目录授权、路径检查、文件发现和受限片段读取。
-- `backend/pdf_page.py` 在子进程中提取单页文字，避免 PDF parser 常驻主服务。
-- `backend/archive.py` 维护项目简介、授权根、固定来源记录及本机事件。
-- `backend/web.py` 接入 Crossref 和月之暗面固定 HTTPS 工具端点。
-- `backend/engine.py` 为既有应急工作流和单执行者委派保存状态、预算与恢复。
-- `frontend/src/main.tsx` 显示 dashboard。没有第二套默认研究聊天。
+v1 在 v0.5 底座上增加共享记忆、默认工作区、自然语言工作令和连续工具动作。Codex 负责主控转译与验收，执行者负责工作令中的具体执行。
 
-SQLite 通过 `migrations/002.sql` 增加授权根目录、来源、活动记录和项目简介。任务仍由 v0.1 的 runs JSON 快照保存。SQL 调用和模型网络调用不共享数据库事务。
+## 责任边界
 
-## Codex 委派
+- `backend/catalog.py` 定义严格的项目级 MCP 工具合同。
+- `backend/bridge.py` 校验输入，通过随机本机令牌转发到受限 HTTP bridge。
+- `backend/service.py` 统一项目、工具范围、来源记录和请求审计。
+- `backend/workspace.py` 管理授权根目录、相对路径、文件发现和片段读取。
+- `backend/archive.py` 保存项目、授权根、来源和旧任务活动。
+- `backend/mission_contracts.py` 定义父任务、工作包、预算及控制操作。
+- `backend/mission_store.py` 持久化任务、事件、去重请求和不可变产物。
+- `backend/agent_runtime.py` 管理工作包状态、多轮 provider 调用、预算、期限和停止信号。
+- `backend/agent_tools.py` 作为 Agent 工具 Broker，执行项目范围内的白名单操作。
+- `backend/budget.py` 统一预算档案、预占、结算及累计用量。
+- `backend/providers.py` 对 DeepSeek 与 Kimi 的工具调用格式和 usage 做归一化。
+- `backend/memory.py` 管理共享的用户、人格、工作习惯、长期工作和项目记忆，并按任务相关性生成摘要。
+- `backend/default_workspace.py` 创建默认工作区布局并提供项目内绑定。
+- `backend/work_order.py` 定义不要求用户填写固定 JSON 的自然语言工作令。
+- `frontend/src/Missions.tsx` 展示任务、工作包报告、验收状态、事件和产物。
 
-Codex 读上下文并自己制定研究步骤。可以直接回答，也可以选一个 worker，指定研究目标、验收条件、来源 ID 和输出上限。Agora 通过 DeepSeek/Kimi API 执行一次调用。任务 `request_id` 幂等。候选稿有来源 ID、token 数量和状态。Codex 在原始对话内核对和作答。
+## 多步任务流程
 
-委派默认保留项目 ID、worker、资料来源、目标与调用上限。不会复刻三方的重复规划和最终验收。结果分页取回。中断调用用量可能未知，不静默重发。后台可批准待办、暂停、取消和确认已知额外费用后恢复。
+Codex 调用 `work_order` 提交自然语言工作令，旧的 `mission_start` 继续兼容。内部合同仍记录项目 ID、目标、约束、验收条件、交付文件、来源 ID、授权根 ID、工具白名单、执行者和预算档案。任务使用稳定 `request_id` 去重。
 
-## 文件边界
+Worker 只收到工作令、相关记忆和完成任务所必需的观察。每个动作经授权工具执行，Broker 重新核对项目、来源、根目录和工具权限。工具结果成为后续观察。执行者可以一次处理多个互不冲突的动作，也可以使用 `finish` 交付自然语言报告。重复工具动作触发停止提示，避免空转。
 
-Codex 当前会话已读取的材料可通过 `source_import` 传入短摘录。该工具只存相对路径、定位和摘录，不解析或打开路径，不继承 Codex 的目录访问权限。此机制用于少量当前会话材料，不替代重复多文件检索所需的项目目录授权。来源正文使用现有 `sources.body` JSON 字段保存，不增加数据库列。
+Codex 通过 `mission_status` 观察进度，用 `mission_result` 读取结构化报告、来源或产物。所有提交先进入 `review`。Codex 核对后用 `mission_control(action="accept")` 记录结论。暂停、取消、批准、恢复、重试和返工均记录事件。恢复、重试和返工须以新的请求编号明确确认额外费用。
 
-每项目需要明确登记实际存在的本机根目录。拒绝网络驱动器、重解析点根目录、隐藏/系统文件、可疑凭据文件名和链接文件。每次查询或读取重新核验根路径身份。组件边界使用 Windows 路径对象和 final path-by-handle 检查。
+`agent_dispatch` 继续支持单次候选稿，不被视为多轮任务。
 
-白名单为 TXT、Markdown、CSV、常见源码和可提取文字 PDF。文件列表分页，搜索限 5,000 项或 2 秒。文本单文件上限 2 MB、PDF 12 MB。返回短片段，记录相对路径和文本行号/PDF 页号。没有后台索引。Agent 只收到 Codex 本次选中的摘录。支持未来新增 parser，但当前不支持 OCR、Office 文档或写入。
+## 存储和恢复
 
-## 网络与引用
+`migrations/004.sql` 增加父任务、事件、请求去重和产物元数据。工作包快照沿用现有 `runs` 表并关联 mission ID。产物存放于数据库旁的 `data/work/<mission>/<run>`，文件采用服务生成 ID，保存 SHA-256 并在下载时复核。
 
-Crossref 只做公开学术元数据查询。Kimi Search Basic/Pro 和 Fetch 由用户按项目设定尝试次数上限，默认关闭。适配器不会重定向或直连用户提供的 arbitrary host。成功返回来源元数据和短摘要，写进相同 SQLite 状态。每个来源关联项目、类型、访问时间和文件 ID/页码，最终可由 Codex 按 ID 获取。
+SQLite 事务仅用于本地持久化，不跨越 provider 网络请求。付费网页操作先原子预扣。服务重启时，活动工作包暂停并保留未知用量，不自动重发。任务和来源按项目隔离。
 
-Kimi 官方工具按次计费、Crossref 不收费。网关响应不完整或失败时不自动重发。工具调用 event 只存项目、名称、状态和 provider，未保存完整检索 query 到 event 表。
+## 权限与审批
 
-## 第欧根尼
+用户在项目内绑定目录。任务只把显式选择的 `root_ids` 与 `source_ids` 交给工作包。项目审批关闭且未设置任务级 `confirm` 时，任务可以使用这些已授权范围，不重复要求目录授权。审批开启或任务显式请求确认时，后台批准之前不启动外发执行。用户未同意外发的敏感或未公开材料仍需先确认。
 
-由既有工作流低频抽样唤醒，限每项任务预算。可能闲聊、读取任意已授权研究文件的一小段，或完全沉默。不向主任务共享观察摘录。默认展示的评论仅用户可见。只有后台显式采纳后 `note_get` 才返回它。
+模型只能使用任务指定的 Agora 工具。没有任意文件系统、shell、命令执行、动态网络端点或自行授权能力。研究目录保持只读。默认工作区仅允许在 `scratch`、`projects` 和 `outputs` 中写入支持的文本文件，代码改动仍以产物或补丁交付。
 
-## 暂不包含
+## 网络与显示
 
-没有任意命令执行、主动搜索队列、统一全文知识图谱、自动模型能力评分、全局记忆、Office OCR、用户间共享、本地机器之外的访问控制或数据静态加密。本机 SQLite 和目录访问依赖当前 Windows 登录账户的访问控制。第三方端点、模型服务和搜索按实际提供方授权及计费。
+Crossref 只提供公开学术候选元数据。Kimi Basic/Pro/Fetch 使用固定官方 HTTPS API 和项目额度。禁止重定向与静默重试。网页、文件和模型输出均为不可信输入。
+
+后台默认显示可验证的摘要、来源、执行事件、状态和用量。Provider 私有 reasoning 字段不进入持久数据。Codex 保持最终来源检查和结论责任。
+
+## 当前限制
+
+本机 SQLite、材料摘录和产物依赖 Windows 用户 ACL，没有数据库静态加密。预算以调用量、token、联网次数、时间和产物大小为主，不保证供应商金额硬封顶。第三方 API 兼容性须以验证记录为准。当前不包含 DSH/Kimi Code 适配、Windows Job Object 隔离、OCR、Office parser、跨设备访问或远程多用户服务。

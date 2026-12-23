@@ -34,6 +34,10 @@ def make_server(port, directory):
             spec = TOOLS[name][0].model_validate(arguments)
         except (ValidationError, KeyError):
             raise ValueError("未知工具或参数错误。") from None
+        # A long-lived client can outlive the local service. Only probe before
+        # submitting a request. Never replay a POST with an uncertain outcome.
+        if directory.resolve() == (ROOT / "data").resolve():
+            await asyncio.to_thread(ensure_service, port)
         try:
             token = (directory / f"bridge-{port}.token").read_text("ascii")
             async with httpx.AsyncClient(

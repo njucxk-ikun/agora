@@ -111,5 +111,64 @@ def test_real_stdio_no_paid_services(tmp_path):
                 )
                 assert not (await call("note_get", job=t["job"]))["notes"]
 
+                async def mission_turn(provider, model, payload, limit):
+                    return {
+                        "tokens": {"input_tokens": 31, "output_tokens": 19},
+                        "actions": [
+                            {
+                                "name": "submit",
+                                "args": {
+                                    "summary": "A candidate test result.",
+                                    "method_summary": ["Use a synthetic example."],
+                                    "findings": ["The tool loop returned a report."],
+                                    "counterpoints": ["No real data were used."],
+                                    "uncertainties": ["This checks plumbing only."],
+                                    "sources": [],
+                                    "acceptance": [
+                                        {
+                                            "criterion": "state a limitation",
+                                            "state": "pass",
+                                        }
+                                    ],
+                                    "files": [
+                                        {
+                                            "name": "report.md",
+                                            "content": "Synthetic MCP mission output.",
+                                        }
+                                    ],
+                                },
+                            }
+                        ],
+                        "error": "",
+                    }
+
+                e.providers.turn = mission_turn
+                mission = await call(
+                    "mission_start",
+                    request_id="stdio-mission",
+                    goal="Verify a synthetic multi-step mission.",
+                    acceptance=["state a limitation"],
+                    packages=[
+                        {
+                            "worker": "kimi",
+                            "goal": "Submit a bounded synthetic report.",
+                        }
+                    ],
+                )
+                key = dict(mission_id=mission["mission_id"])
+                status = await call("mission_status", **key, wait_seconds=3)
+                assert status["status"] == "review"
+                result = await call("mission_result", **key)
+                assert result["results"][0]["report"]["acceptance"] == [
+                    {"criterion": "state a limitation", "state": "pass"}
+                ]
+                accepted = await call(
+                    "mission_control",
+                    **key,
+                    action="accept",
+                    feedback="Verified synthetic MCP result.",
+                )
+                assert accepted["status"] == "accepted"
+
         asyncio.run(run())
     assert not (tmp_path / f"bridge-{port}.token").exists()

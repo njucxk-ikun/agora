@@ -1,4 +1,5 @@
 export type Config = {
+  mission_profile: "standard" | "deep";
   deepseek: string;
   kimi: string;
   observer: string;
@@ -7,6 +8,8 @@ export type Config = {
   idle_limit: number;
   chance: number;
   rates: Record<string, [number, number]>;
+  default_workspace?: string;
+  soft_budget?: boolean;
 };
 export type Material = { name: string; text: string };
 export type Step = {
@@ -43,6 +46,7 @@ export type Task = {
   confirm: boolean;
 };
 export type State = {
+  missions?: import("./Missions").Mission[];
   projects: { name: string; id: string }[];
   tasks: Task[];
   settings: Config;
@@ -64,6 +68,14 @@ export const roles: Record<string, string> = {
   idle: "第欧根尼",
 };
 export const statuses: Record<string, string> = {
+  review: "待验收",
+  accepted: "已验收",
+  completed: "已提交",
+  waiting_approval: "待批准",
+  queued: "排队中",
+  needs_input: "待补充",
+  cached: "缓存命中",
+  empty: "无结果",
   running: "执行中",
   planning: "规划中",
   checking: "验收中",

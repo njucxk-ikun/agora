@@ -1,4 +1,23 @@
-# 变更记录
+# 更新记录
+
+## v1.0 MVP · Agora 统一执行后台
+
+- 增加共享用户、人格、工作习惯、长期工作和项目记忆，按任务相关性注入执行上下文。
+- 增加默认工作区及 `inbox`、`projects`、`scratch`、`outputs`、`logs` 布局。
+- 增加 `work_order`、`memory_get` 和 `workspace_get` MCP 工具，旧 mission 接口继续兼容。
+- 工作包允许一轮内执行多个互不冲突的工具动作，并支持自然语言 `finish` 交付。
+- 默认工作区支持受限文本写入，已绑定研究目录继续保持只读。
+- 加入重复工具动作保护，避免执行者在空目录或无结果时无意义循环。
+- 版本、Dashboard 和工程文档更新为 Agora v1 MVP。
+
+## v0.5 · Codex 管理的多步工作包
+
+- 为 DeepSeek/Kimi 增加受限多轮工具调用、父任务与工作包合同、预算预占、结果产物、事件追踪和重启恢复。
+- 增加 `mission_start`、`mission_status`、`mission_result`、`mission_control` MCP 工具，并保留单次 `agent_dispatch`。
+- 增加 Dashboard 多步任务摘要、逐项验收状态、产物下载与执行时间线。
+- 目录范围沿用用户已绑定的项目根目录和任务 `root_ids`。任务逐轮最多执行一个模型动作，目录批准遵守 Agora 审批设置与任务级 confirm。
+- 更新全局与项目 Agora 路由规则，使多步工作由 Codex 定合同并负责最终核验。
+- 详细实现与测试结果见 `docs/PLAN-v0.5.md` 和 `docs/VALIDATION.md`。
 
 ## v0.4 · 本地项目初始化与额度持久化
 - 将每项任务的主模型调用上限扩展到 30，并将项目付费联网额度扩展到 30 次。

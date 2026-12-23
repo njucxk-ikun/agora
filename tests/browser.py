@@ -1,3 +1,4 @@
+import asyncio
 import os
 import tempfile
 import subprocess
@@ -58,6 +59,60 @@ with tempfile.TemporaryDirectory() as d:
         return await Providers().call(provider, role, sys, msg, cfg, True)
 
     app.state.engine.providers.call = offline
+
+    async def mission_turn(provider, model, payload, limit):
+        return {
+            "tokens": {"input_tokens": 110, "output_tokens": 70},
+            "error": "",
+            "actions": [
+                {
+                    "name": "submit",
+                    "args": {
+                        "summary": "A second cause is plausible.",
+                        "method_summary": [
+                            "Compare adoption timing with staffing changes."
+                        ],
+                        "findings": ["Hiring can precede tool adoption."],
+                        "counterpoints": [
+                            "Adoption may still reduce coordination cost."
+                        ],
+                        "uncertainties": ["No real company data were supplied."],
+                        "sources": [],
+                        "acceptance": [
+                            {"criterion": "identify alternative cause", "state": "pass"}
+                        ],
+                        "files": [
+                            {
+                                "name": "report.md",
+                                "content": "A fictional test report with an alternative cause.",
+                            }
+                        ],
+                    },
+                }
+            ],
+        }
+
+    app.state.engine.providers.turn = mission_turn
+
+    async def seed_mission():
+        await app.state.service.call(
+            "mission_start",
+            {
+                "project": project,
+                "request_id": "browser-mission",
+                "goal": "Synthetic mission UI verification task",
+                "acceptance": ["identify alternative cause"],
+                "packages": [
+                    {
+                        "worker": "deepseek",
+                        "goal": "Check whether hiring could precede AI adoption.",
+                    }
+                ],
+            },
+        )
+        await asyncio.gather(*app.state.service.runtime.jobs.values())
+
+    asyncio.run(seed_mission())
     server = uvicorn.Server(
         uvicorn.Config(app, host="127.0.0.1", port=8767, log_level="error")
     )

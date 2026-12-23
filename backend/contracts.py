@@ -33,6 +33,7 @@ class Task(Strict):
 
 
 class Settings(Strict):
+    mission_profile: Literal["standard","deep"] = "standard"
     deepseek: str = Field(default="deepseek-flash", pattern=r"^[A-Za-z0-9._-]{1,80}$")
     kimi: str = Field(default="kimi-k3.1-pro", pattern=r"^[A-Za-z0-9._-]{1,80}$")
     observer: Literal["deepseek", "kimi", "off"] = "deepseek"
@@ -40,6 +41,8 @@ class Settings(Strict):
     idle_limit: int = Field(default=2, ge=0, le=3)
     chance: int = Field(default=9, ge=0, le=50)
     require_approval: bool = False
+    default_workspace: str = ""
+    soft_budget: bool = True
     # Optional CNY per million tokens, entered locally by the account owner.
     rates: dict[Literal["deepseek", "kimi", "codex"], tuple[float, float]] = Field(
         default_factory=dict
