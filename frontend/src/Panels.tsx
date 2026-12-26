@@ -182,13 +182,16 @@ export function Inspector({
       <div className="metric">
         <label>模型调用</label>
         <b>
-          {chat.length} <small>/ {cfg.limit}</small>
+          {chat.length} <small>/ {cfg.limit ?? "不限"}</small>
         </b>
       </div>
       <div className="meter">
         <div
           style={{
-            width: Math.min(100, (chat.length / cfg.limit) * 100) + "%",
+            width:
+              cfg.limit == null
+                ? "0%"
+                : Math.min(100, (chat.length / cfg.limit) * 100) + "%",
           }}
         />
       </div>
@@ -306,13 +309,14 @@ export function SettingsPanel({
       ))}
       <div className="pair">
         <label>
-          每项任务模型调用上限
+          每项旧版任务调用上限（留空表示不设 Agora 额度）
           <input
             type="number"
-            min="2"
-            max="30"
-            value={cfg.limit}
-            onChange={(e) => update({ limit: +e.target.value })}
+            min="1"
+            value={cfg.limit ?? ""}
+            onChange={(e) =>
+              update({ limit: e.target.value ? +e.target.value : null })
+            }
           />
         </label>
         <label>
@@ -350,7 +354,7 @@ export function SettingsPanel({
         </label>
       </div>
       <label>
-        多步任务默认预算
+          默认任务档位
         <select
           value={cfg.mission_profile}
           onChange={(e) =>
@@ -359,17 +363,13 @@ export function SettingsPanel({
             })
           }
         >
-          <option value="standard">
-            标准 · 12 轮 / 12,000 输出 / 5 次付费检索
-          </option>
-          <option value="deep">
-            深度 · 24 轮 / 32,000 输出 / 10 次付费检索
-          </option>
+          <option value="standard">标准 · 不预设 Agora 用量额度</option>
+          <option value="deep">深度 · 不预设 Agora 用量额度</option>
         </select>
       </label>
       <small>
-        各工作包共享任务总额度，最多 30
-        轮。付费网页请求还受项目余额限制。仅向获准使用的工具开放。
+        多步工作包共享任务中明确设置的额度。留空时 Agora 不设模型轮数、输入输出 token、任务时长或产物大小上限。
+        provider 原生能力和账户限额仍然生效。付费网页请求受项目许可额度限制。
       </small>
       <small>
         旁观者可能将任务片段或任一已授权研究目录的少量摘录发送给所选模型。发呆或沉默不影响研究进度。修改对新任务生效，失败重试同步主预算与模型名。

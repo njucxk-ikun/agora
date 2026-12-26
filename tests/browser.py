@@ -100,12 +100,18 @@ with tempfile.TemporaryDirectory() as d:
             {
                 "project": project,
                 "request_id": "browser-mission",
-                "goal": "Synthetic mission UI verification task",
+                "goal": (
+                    "Synthetic mission UI verification task "
+                    + "为客户关系管理课程寻找一个公开可核查、规模适中的真实客户服务案例。整理事件经过、关键客户接触点、企业回应、客户关系管理问题、可行改进方向，并提供原始链接与事实边界。"
+                    * 8
+                    + "LongUnbrokenTitle" * 30
+                ),
                 "acceptance": ["identify alternative cause"],
                 "packages": [
                     {
                         "worker": "deepseek",
-                        "goal": "Check whether hiring could precede AI adoption.",
+                        "goal": "Check whether hiring could precede AI adoption. "
+                        + "LongUnbrokenPackageGoal" * 30,
                     }
                 ],
             },

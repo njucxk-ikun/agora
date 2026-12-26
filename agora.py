@@ -48,9 +48,14 @@ def main():
             raise ValueError()
     except ValueError:
         raise SystemExit("需要一个 JSON 对象。")
-    from agora_codex import ensure_service
+    # On Windows the MCP SDK owns the stdio child's lifetime. Start the
+    # shared server outside that transient child so it survives CLI exit.
+    from backend.local import ensure_service
 
-    ensure_service()
+    try:
+        ensure_service()
+    except RuntimeError as exc:
+        raise SystemExit(str(exc)) from None
     try:
         failed, message = asyncio.run(asyncio.wait_for(invoke(args.tool, obj), 40))
     except Exception:

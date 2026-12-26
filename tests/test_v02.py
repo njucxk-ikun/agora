@@ -60,9 +60,20 @@ def test_mcp_schemas_closed_and_explicit(tmp_path):
                 "reason": "review",
             }
         ).max_tokens
-        == 1800
+        is None
     )
     assert AllowWeb(project="a" * 16, calls=30).calls == 30
+
+
+def test_settings_migration_removes_previous_default_call_ceiling(tmp_path):
+    path = tmp_path / "legacy-settings.sqlite"
+    store = Store(path)
+    store.configure({"limit": 30, "observer": "off"})
+    with store.db() as conn:
+        conn.execute("PRAGMA user_version = 4")
+    migrated = Store(path)
+    assert migrated.settings()["limit"] is None
+    assert migrated.settings()["observer"] == "off"
     with pytest.raises(Exception):
         AllowWeb(project="a" * 16, calls=31)
 
@@ -169,7 +180,9 @@ def test_v1_shared_memory_workspace_and_natural_work_order(tmp_path):
             "memory_get", {"project": project, "query": "研究工作习惯"}
         )
         assert "Codex" in memory["context"]
-        workspace = await service.call("workspace_get", {"project": project, "ensure": True})
+        workspace = await service.call(
+            "workspace_get", {"project": project, "ensure": True}
+        )
         assert workspace["root_id"] and workspace["folders"]
         order = await service.call(
             "work_order",
@@ -298,21 +311,13 @@ def test_workspace_excerpt_import_is_project_scoped_and_ready_for_dispatch(tmp_p
 def test_global_mcp_service_bootstrap_is_local_and_idempotent(monkeypatch):
     from backend import local
 
-    checks = iter([False, True])
+    checks = iter(["offline", "ready"])
     launches = []
-    monkeypatch.setattr(local, "running", lambda url: next(checks))
-    monkeypatch.setattr(
-        local.subprocess,
-        "Popen",
-        lambda args, **kwargs: launches.append((args, kwargs)),
-    )
+    monkeypatch.setattr(local, "probe", lambda port: next(checks))
+    monkeypatch.setattr(local, "launch", lambda port: launches.append(port))
     monkeypatch.setattr(local.time, "sleep", lambda seconds: None)
     local.ensure_service(8765)
-    assert len(launches) == 1
-    args, kwargs = launches[0]
-    assert args[-2:] == ["--port", "8765"]
-    assert kwargs["cwd"] == local.ROOT
-    assert kwargs["stdout"] == local.subprocess.DEVNULL
+    assert launches == [8765]
 
 
 def test_pdf_page_parser_preserves_one_page_and_locator(tmp_path):
@@ -477,7 +482,7 @@ def test_kimi_fetch_url_rejects_local_or_credential_urls():
     for value in (
         "http://example.com/a",
         "https://127.0.0.1/private",
-                "https://user:pass@192.0.2.1/x",
+        "https://user:pass@192.0.2.1/x",
         "https://example.com/?access_token=x",
         "https://localhost/page",
     ):

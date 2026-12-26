@@ -76,7 +76,7 @@ def parse(provider, obj, query):
                         provider,
                         item["URL"],
                         title,
-                        (summary or journal or title)[:650],
+                        (summary or journal or title),
                         "-".join(str(v) for v in date if v),
                     )
                 )
@@ -92,7 +92,7 @@ def parse(provider, obj, query):
                         provider,
                         item["url"],
                         item.get("title"),
-                        excerpt[:650],
+                        excerpt,
                         item.get("date"),
                     )
                 )
@@ -153,8 +153,8 @@ class Web:
         cached = self.cache.get(key)
         if cached and clock() - cached[0] < 900:
             return "cached", cached[1]
-        if key in self.pending or len(self.pending) >= 3:
-            raise ValueError("相同请求正在执行或检索并发已满。")
+        if key in self.pending:
+            raise ValueError("相同请求正在执行，请等待当前结果。")
         credential = None
         if provider != "crossref":
             credential = self.providers.key("kimi")

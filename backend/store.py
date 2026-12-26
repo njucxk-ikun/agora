@@ -24,7 +24,7 @@ class Store:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.db() as conn:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
-            if version > 4:
+            if version > 5:
                 raise RuntimeError("数据库需要更高版本的 Agora")
             if version == 0:
                 conn.executescript(
@@ -41,6 +41,18 @@ class Store:
             if version < 4:
                 conn.executescript(
                     (ROOT / "migrations/004.sql").read_text(encoding="utf-8-sig")
+                )
+            if version < 5:
+                row = conn.execute("SELECT body FROM settings WHERE id=1").fetchone()
+                if row:
+                    settings = json.loads(row[0])
+                    settings["limit"] = None
+                    conn.execute(
+                        "UPDATE settings SET body=? WHERE id=1",
+                        (json.dumps(settings, ensure_ascii=False),),
+                    )
+                conn.executescript(
+                    (ROOT / "migrations/005.sql").read_text(encoding="utf-8-sig")
                 )
             conn.execute(
                 "UPDATE activity SET state='interrupted' WHERE state='running'"

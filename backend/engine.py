@@ -51,7 +51,11 @@ class Engine:
         workers, reason = route(
             t, {"deepseek": True, "kimi": True} if spec.demo else available
         )
-        if workers and len(workers) + 2 > self.cfg["limit"]:
+        if (
+            workers
+            and self.cfg.get("limit") is not None
+            and len(workers) + 2 > self.cfg["limit"]
+        ):
             raise ValueError("委派预算不足。请为规划、执行和验收保留足够次数。")
         if not spec.demo and not all(available[k] for k in ["codex", *workers]):
             raise ValueError("提供方尚未配置，请先打开模型设置。")
@@ -83,8 +87,6 @@ class Engine:
         self.archive.project(spec.project)
         if not self.providers.key(spec.worker):
             raise ValueError("所选执行者未配置。")
-        if sum(t["status"] in ACTIVE | {"confirm"} for t in self.tasks.values()) >= 4:
-            raise ValueError("请先处理现有任务，再发起委派。")
         materials = []
         for key in dict.fromkeys(spec.sources):
             evidence = self.archive.source(spec.project, key)
@@ -312,7 +314,10 @@ class Engine:
             t["status"] = "confirm"
         elif t["status"] == "pausing":
             t["status"] = "paused"
-        elif sum(s["role"] != "idle" for s in t["steps"]) >= t["cfg"]["limit"]:
+        elif (
+            t["cfg"].get("limit") is not None
+            and sum(s["role"] != "idle" for s in t["steps"]) >= t["cfg"]["limit"]
+        ):
             t.update(status="paused", error="已达到调用上限，请先检查费用和预算。")
         else:
             for source in spec["sources"]:
@@ -372,7 +377,10 @@ class Engine:
                 return
             used = sum(s["role"] != "idle" for s in t["steps"])
             remaining = sum(role not in done for g in groups[index:] for role in g)
-            if used + remaining > t["cfg"]["limit"]:
+            if (
+                t["cfg"].get("limit") is not None
+                and used + remaining > t["cfg"]["limit"]
+            ):
                 t.update(
                     status="paused",
                     error="剩余调用次数不足，请在设置中提高上限后再继续。",

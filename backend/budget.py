@@ -1,28 +1,24 @@
-"""Shared reservations are made synchronously on the service event loop."""
+"""Shared reservations are made synchronously on the service event loop.
+
+Agora leaves omitted budgets uncapped. Explicit user budgets are checked against
+provider-reported usage, with a conservative estimate used before a request.
+"""
 
 import json
+import math
+import re
 from .store import now
 
-PRESETS = {
-    "standard": dict(
-        calls=12,
-        input_tokens=160000,
-        output_tokens=12000,
-        per_call=6144,
-        web=5,
-        seconds=1800,
-        bytes=120000,
-    ),
-    "deep": dict(
-        calls=24,
-        input_tokens=400000,
-        output_tokens=32000,
-        per_call=12288,
-        web=10,
-        seconds=3600,
-        bytes=360000,
-    ),
-}
+FIELDS = (
+    "calls",
+    "input_tokens",
+    "output_tokens",
+    "per_call",
+    "web",
+    "seconds",
+    "bytes",
+)
+CJK = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]")
 
 
 class Exhausted(ValueError):
@@ -30,15 +26,20 @@ class Exhausted(ValueError):
 
 
 def limits(spec, global_limit, parent=None, child=None):
+    # global_limit is retained for old callers and migration compatibility. It
+    # no longer introduces an implicit model-round ceiling.
+    spec = child or spec
+    own = spec.budget.model_dump(exclude_none=True)
     if parent is None:
-        cap = PRESETS[spec.profile].copy()
-        cap.update(spec.budget.model_dump(exclude_none=True))
-        cap["calls"] = min(cap["calls"], global_limit)
-        return cap
-    own = child.budget.model_dump(exclude_none=True)
-    if any(v > parent[k] for k, v in own.items()):
-        raise ValueError("工作包预算不能超过父任务。")
-    return {**parent, **own}
+        return {key: own.get(key) for key in FIELDS}
+    result = {}
+    for key in FIELDS:
+        parent_cap = parent.get(key)
+        own_cap = own.get(key)
+        if parent_cap is not None and own_cap is not None and own_cap > parent_cap:
+            raise ValueError("工作包预算不能超过父任务。")
+        result[key] = own_cap if own_cap is not None else parent_cap
+    return result
 
 
 def empty_usage():
@@ -63,39 +64,57 @@ def usage(m):
 
 
 def left(m, r, k):
-    total = m["budget"][k] - usage(m)[k]
-    if r is None:
-        return total
-    return min(total, r["budget"][k] - r["usage"][k])
+    remaining = []
+    if m["budget"].get(k) is not None:
+        remaining.append(m["budget"][k] - usage(m)[k])
+    if r is not None and r["budget"].get(k) is not None:
+        remaining.append(r["budget"][k] - r["usage"][k])
+    return min(remaining) if remaining else None
 
 
 def time_left(m, r):
-    return (min(r["deadline"], m["deadline"]) - now()) / 1000
+    deadlines = [x for x in (m.get("deadline"), r.get("deadline") if r else None) if x]
+    return (min(deadlines) - now()) / 1000 if deadlines else None
 
 
-def begin(m, r, payload, global_limit):
-    if not m.get("soft_budget") and (
-        left(m, r, "calls") < 1 or usage(m)["calls"] >= global_limit
-    ):
+def estimate_tokens(payload):
+    """Rough mixed-language estimate for preflight only, never a usage claim."""
+    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    cjk = len(CJK.findall(text))
+    other = len(text) - cjk
+    return max(1, math.ceil(cjk * 1.25 + other / 3.1))
+
+
+def begin(m, r, payload, global_limit=None, provider_output=None, context_limit=None):
+    call_left = left(m, r, "calls")
+    if not m.get("soft_budget") and call_left is not None and call_left < 1:
         raise Exhausted("模型轮数已用完。")
-    # UTF-8 bytes + protocol overhead: conservative guard before provider usage is known.
-    estimate = len(json.dumps(payload, ensure_ascii=False).encode()) + 512
-    if not m.get("soft_budget") and estimate > left(m, r, "input_tokens"):
+    estimate = estimate_tokens(payload)
+    input_left = left(m, r, "input_tokens")
+    if not m.get("soft_budget") and input_left is not None and estimate > input_left:
         raise Exhausted("输入余量不足以容纳下一轮上下文。")
-    out = min(
-        r["budget"]["per_call"],
-        max(256, left(m, r, "output_tokens"))
-        if m.get("soft_budget")
-        else left(m, r, "output_tokens"),
-    )
-    if out < 256:
-        raise Exhausted("剩余输出额度不足 256 token。")
-    if time_left(m, r) <= 0:
+    out_left = left(m, r, "output_tokens")
+    out = r["budget"].get("per_call")
+    if not m.get("soft_budget") and out_left is not None:
+        out = min(out_left, out) if out is not None else out_left
+    if out is None:
+        out = provider_output
+    elif provider_output is not None:
+        out = min(out, provider_output)
+    if out is not None and context_limit is not None:
+        out = min(out, max(0, context_limit - estimate))
+    if out is not None and out < 1:
+        raise Exhausted("剩余输出额度不足以开始下一轮。")
+    remaining_time = time_left(m, r)
+    if remaining_time is not None and remaining_time <= 0:
         raise Exhausted("已到执行期限。")
     r["usage"]["calls"] += 1
-    r["usage"]["output_tokens"] += out
+    reserved_output = out or 0
+    if left(m, r, "output_tokens") is None:
+        reserved_output = 0
+    r["usage"]["output_tokens"] += reserved_output
     r["usage"]["input_tokens"] += estimate
-    r["pending"] = dict(input_tokens=estimate, output_tokens=out)
+    r["pending"] = dict(input_tokens=estimate, output_tokens=reserved_output)
     return out
 
 

@@ -1,4 +1,6 @@
 .missionSection {
+  min-width: 0;
+  max-width: 100%;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -20,6 +22,7 @@
   align-items: start;
 }
 .missionList {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 7px;
@@ -27,6 +30,9 @@
   overflow: auto;
 }
 .missionChoice {
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -42,6 +48,14 @@
   background: #f1f7ef;
 }
 .missionChoice b {
+  min-width: 0;
+  max-width: 100%;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: normal;
   font-size: 13px;
   font-weight: 500;
   line-height: 1.5;
@@ -50,25 +64,37 @@
   font-size: 11px;
 }
 .missionDetail {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   min-width: 0;
   border: 1px solid #e3e9e1;
   border-radius: 12px;
   background: #fff;
   padding: 14px;
 }
-.missionDetail > header {
+.missionHeader {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
   margin-bottom: 10px;
 }
-.missionDetail > header > b {
+.missionGoal {
+  max-height: 7.5em;
+  margin-bottom: 10px;
+  padding-right: 6px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
   font-weight: 600;
-  flex: 1;
-  min-width: 170px;
+  color: #293d34;
 }
-.missionDetail > header button {
+.missionGoal:focus-visible {
+  outline: 2px solid #6fae8c;
+  outline-offset: 3px;
+}
+.missionHeader button {
   padding: 6px 8px;
   border: 1px solid #dfe8de;
   border-radius: 8px;
@@ -88,6 +114,7 @@
 .missionPackages summary,
 .missionEvents summary {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   font-size: 12px;
@@ -115,7 +142,16 @@
   color: #42564b;
 }
 .packageBody p {
+  max-width: 100%;
   margin: 7px 0;
+  overflow-wrap: anywhere;
+}
+.packageBody .missionPackageGoal {
+  max-height: 6em;
+  padding-right: 6px;
+  overflow: auto;
+  white-space: pre-wrap;
+  line-height: 1.5;
 }
 .packageBody b {
   color: #254c3c;
@@ -141,7 +177,7 @@
 }
 .missionEvents > div {
   display: grid;
-  grid-template-columns: 85px 120px 1fr;
+  grid-template-columns: 85px 120px minmax(0, 1fr);
   gap: 8px;
   padding: 7px 3px;
   border-top: 1px solid #f0f2ed;
@@ -185,9 +221,10 @@
     grid-template-columns: 1fr;
   }
   .missionList {
+    min-width: 0;
     max-height: 180px;
   }
   .missionEvents > div {
-    grid-template-columns: 70px 80px 1fr;
+    grid-template-columns: 70px 80px minmax(0, 1fr);
   }
 }

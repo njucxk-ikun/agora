@@ -5,6 +5,7 @@ import subprocess
 import sys
 from pathlib import Path
 from backend.local import ensure_service
+from backend.local import MCP_STARTUP_TIMEOUT, MCP_TOOL_TIMEOUT
 from backend.providers import codex_cmd
 
 BASE = Path(__file__).resolve().parent
@@ -18,8 +19,8 @@ def flags(port=8756, directory=None):
         command=sys.executable,
         args=args,
         cwd=str(BASE),
-        startup_timeout_sec=25,
-        tool_timeout_sec=35,
+        startup_timeout_sec=MCP_STARTUP_TIMEOUT,
+        tool_timeout_sec=MCP_TOOL_TIMEOUT,
         enabled=True,
     )
     return [

@@ -13,7 +13,7 @@ import {
 import { date, fmt, names, statuses, post } from "./types";
 import "./missions.css";
 
-type Budget = Record<string, number>;
+type Budget = Record<string, number | null>;
 type Package = {
   run_id: string;
   worker: string;
@@ -45,7 +45,10 @@ type Package = {
     counterpoints: string[];
     uncertainties: string[];
     sources: { source_id: string; use: string; status: string }[];
-    acceptance: { criterion: string; state: "pass" | "partial" | "fail" }[];
+    acceptance: {
+      criterion: string;
+      state: "pass" | "partial" | "fail" | "unassessed";
+    }[];
   };
 };
 export type Mission = {
@@ -82,10 +85,13 @@ type Detail = Mission & {
   roots: { id: string; name: string }[];
 };
 const acceptanceStates: Record<string, string> = {
+  unassessed: "未逐项评估",
   pass: "通过",
   partial: "部分通过",
   fail: "未通过",
 };
+const budgetAmount = (used: number, cap: number | null | undefined) =>
+  cap == null ? `${fmt(used)} / 不限` : `${fmt(used)} / ${fmt(cap)}`;
 const glyph = (status: string) =>
   ["running", "queued", "pausing"].includes(status) ? (
     <LoaderCircle className="spin" />
@@ -195,6 +201,7 @@ export function MissionPanel({
               className={
                 "missionChoice " + (m.mission_id === selected ? "selected" : "")
               }
+              title={m.goal}
               onClick={() => pick(m.mission_id)}
             >
               <span className={"status " + m.status}>
@@ -210,11 +217,10 @@ export function MissionPanel({
         </nav>
         {current && info && info.mission_id === selected ? (
           <article className="missionDetail">
-            <header>
+            <div className="missionHeader">
               <span className={"status " + info.status}>
                 {statuses[info.status] || info.status}
               </span>
-              <b>{info.goal}</b>
               <span className="stretch" />
               {["queued", "running"].includes(info.status) && (
                 <button
@@ -263,11 +269,19 @@ export function MissionPanel({
                   Codex 验收
                 </button>
               )}
-            </header>
+            </div>
+            <div
+              className="missionGoal"
+              role="region"
+              aria-label="完整任务主题"
+              tabIndex={0}
+            >
+              {info.goal}
+            </div>
             <small>
-              模型轮次 {info.usage.calls}/{info.budget.calls} · 输出{" "}
-              {fmt(info.usage.output_tokens)}/{fmt(info.budget.output_tokens)}{" "}
-              tokens · 付费检索 {info.usage.web}/{info.budget.web} · 来源{" "}
+              模型轮次 {budgetAmount(info.usage.calls, info.budget.calls)} · 输出{" "}
+              {budgetAmount(info.usage.output_tokens, info.budget.output_tokens)}{" "}
+              tokens · 付费检索 {budgetAmount(info.usage.web, info.budget.web)} · 来源{" "}
               {info.sources} · 产物 {info.artifacts}
             </small>
             {info.verdict && (
@@ -296,7 +310,7 @@ export function MissionPanel({
                     <ChevronDown />
                   </summary>
                   <div className="packageBody">
-                    <p>{pkg.goal}</p>
+                    <p className="missionPackageGoal">{pkg.goal}</p>
                     {pkg.error && <p className="missionError">{pkg.error}</p>}
                     {pkg.report && (
                       <>
@@ -318,7 +332,7 @@ export function MissionPanel({
                           ].join("；")}
                         </p>
                         <p>
-                          <b>验收</b> ·{" "}
+                          <b>执行者自评</b> ·{" "}
                           {pkg.report.acceptance
                             .map(
                               (item) =>

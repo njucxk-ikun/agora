@@ -4,7 +4,7 @@ export type Config = {
   kimi: string;
   observer: string;
   require_approval: boolean;
-  limit: number;
+  limit: number | null;
   idle_limit: number;
   chance: number;
   rates: Record<string, [number, number]>;
@@ -29,7 +29,7 @@ export type Step = {
 export type Task = {
   id: string;
   project: string;
-  dispatch?: { acceptance: string; max_tokens: number; sources: string[] };
+  dispatch?: { acceptance: string; max_tokens: number | null; sources: string[] };
   question: string;
   status: string;
   workers: string[];
@@ -52,6 +52,8 @@ export type State = {
   settings: Config;
   status: { codex: boolean; origin: string; deepseek: boolean; kimi: boolean };
   bridge_last: number | null;
+  bridge_status?: "ready" | "missing" | "mismatch" | "unreadable";
+  version?: string;
   rev: number;
 };
 export const names: Record<string, string> = {

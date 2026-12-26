@@ -9,6 +9,7 @@ from backend.app import create_app
 from backend.providers import normalize_turn
 from backend.service import Service
 from backend.engine import Engine
+from backend.memory import FILES, Memory
 from backend.store import Store
 from .test_v02 import Mock
 
@@ -211,18 +212,136 @@ def test_multi_tool_batch_is_executed_in_one_turn(tmp_path):
     asyncio.run(run())
 
 
-def test_natural_finish_and_shared_memory(tmp_path):
+@pytest.mark.parametrize("worker", ["deepseek", "kimi"])
+def test_natural_finish_keeps_controller_memory_local(tmp_path, worker):
     async def run():
-        s, spec = setup(tmp_path, reply(action("finish", content="自然语言报告：完成了检索和验证。")))
+        s, spec = setup(
+            tmp_path,
+            reply(action("finish", content="自然语言报告：完成了检索和验证。")),
+        )
+        s.memory = Memory(tmp_path / "local_memory")
+        for name in FILES:
+            s.memory.write(name, "CRM PRIVATE_MARKER_" + name)
+        s.memory.write_project(spec["project"], "CRM PRIVATE_MARKER_project")
+        spec["packages"] = [dict(worker=worker, goal="CRM public case")]
+        spec["constraints"] = "public sources only"
+        local = await s.call("memory_get", dict(project=spec["project"], query="CRM"))
+        assert "PRIVATE_MARKER_user" in local["context"]
+        assert "PRIVATE_MARKER_project" in local["context"]
         key = await start(s, spec)
         await finish(s)
         info = await s.call("mission_status", key)
         assert info["status"] == "review"
         assert info["artifacts"] == 1
         payload = s.engine.providers.calls[0][2]
-        assert "shared_memory" in payload["messages"][1]["content"]
+        assert "shared_memory" not in str(payload) and "PRIVATE_MARKER" not in str(
+            payload
+        )
+        assert "public sources only" in str(payload)
         result = await s.call("mission_result", key)
         assert "自然语言报告" in result["results"][0]["report"]["summary"]
+        assert result["results"][0]["report"]["acceptance"] == [
+            dict(criterion="counterpoint", state="unassessed")
+        ]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "scope, tools",
+    [
+        (dict(allowed_tools=[]), []),
+        (
+            dict(root_ids=[], allowed_tools=["files_search", "source_get"]),
+            ["source_get"],
+        ),
+        (dict(allowed_tools=["kimi_basic"]), ["kimi_basic"]),
+    ],
+)
+def test_work_order_does_not_invent_permissions(tmp_path, scope, tools):
+    async def run():
+        s, spec = setup(tmp_path, reply(action("finish", content="Candidate.")))
+        view = await s.call(
+            "work_order",
+            dict(
+                project=spec["project"],
+                request_id="scoped-01",
+                goal="public case",
+                **scope,
+            ),
+        )
+        await finish(s)
+        detail = await s.call(
+            "mission_status",
+            dict(project=spec["project"], mission_id=view["mission_id"]),
+        )
+        pkg = detail["packages"][0]
+        assert pkg["allowed_tools"] == tools and pkg["root_ids"] == []
+        assert not s.archive.roots(spec["project"])
+        assert detail["status"] == "review"
+
+    asyncio.run(run())
+
+
+def test_work_order_preserves_public_contract_and_default_workspace(tmp_path):
+    async def run():
+        s, spec = setup(tmp_path)
+        pid = spec["project"]
+        ids = [
+            s.archive.record(pid, dict(title="example", kind="text", excerpt="text"))[
+                "id"
+            ]
+            for _ in range(24)
+        ]
+        order = dict(
+            project=pid,
+            request_id="full-work-order",
+            goal="字" * 12000,
+            constraints="字" * 4000,
+            source_ids=ids,
+            acceptance=["字" * 1000] * 12,
+            confirm=True,
+        )
+        view = await s.call("work_order", order)
+        detail = await s.call(
+            "mission_status", dict(project=pid, mission_id=view["mission_id"])
+        )
+        pkg = detail["packages"][0]
+        assert detail["status"] == "waiting_approval" and not s.engine.providers.calls
+        assert pkg["source_ids"] == ids and pkg["acceptance"] == order["acceptance"]
+        assert pkg["root_ids"] and "files_search" in pkg["allowed_tools"]
+        assert (
+            detail["goal"] == order["goal"]
+            and detail["constraints"] == order["constraints"]
+        )
+
+    asyncio.run(run())
+
+
+def test_work_order_auto_routes_code_tasks_to_codex(tmp_path):
+    async def run():
+        s, spec = setup(
+            tmp_path, reply(action("finish", content="Patch review candidate"))
+        )
+        view = await s.call(
+            "work_order",
+            {
+                "project": spec["project"],
+                "request_id": "codex-auto-route-01",
+                "goal": "检查 Python 代码并设计对应测试",
+                "acceptance": ["指出改动风险和测试结果边界"],
+                "worker": "auto",
+                "allowed_tools": [],
+            },
+        )
+        await finish(s)
+        detail = await s.call(
+            "mission_status",
+            {"project": spec["project"], "mission_id": view["mission_id"]},
+        )
+        assert view["routing"]["selected"] == "codex"
+        assert detail["packages"][0]["worker"] == "codex"
+        assert detail["packages"][0]["status"] == "completed"
 
     asyncio.run(run())
 
@@ -282,7 +401,6 @@ def test_approval_scope_and_tool_denials(tmp_path):
     async def run():
         for i, bad in enumerate(
             [
-                action("source_get", source="0" * 16),
                 action("files_search", root="0" * 16),
                 action("crossref", query="x"),
                 action("project_list"),
@@ -302,7 +420,10 @@ def test_approval_scope_and_tool_denials(tmp_path):
             )
             await finish(s)
             info = await s.call("mission_status", key)
-            assert info["status"] == "failed" and info["usage"]["calls"] == 1
+            expected_calls = 2 if i in (4, 5) else 1
+            assert (
+                info["status"] == "failed" and info["usage"]["calls"] == expected_calls
+            )
             assert not info["artifacts"]
         for change in (
             dict(deliverables=["../x.md"]),
@@ -314,6 +435,171 @@ def test_approval_scope_and_tool_denials(tmp_path):
         ):
             with pytest.raises(ValueError):
                 await start(s, dict(body, **change))
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("tool", ["source_get", "kimi_fetch"])
+@pytest.mark.parametrize(
+    "reference", ["unknown", "same_project", "other_project", "malformed"]
+)
+def test_invalid_source_feedback_keeps_scope_and_makes_no_request(
+    tmp_path, monkeypatch, tool, reference
+):
+    async def forbidden_request(*args, **kwargs):
+        pytest.fail("A rejected source must never send a network request")
+
+    monkeypatch.setattr(web, "request", forbidden_request)
+
+    async def run():
+        s, spec = setup(tmp_path)
+        pid = spec["project"]
+        owner = (
+            s.engine.store.project("unrelated") if reference == "other_project" else pid
+        )
+        row = s.archive.record(
+            owner,
+            dict(
+                title="Not authorized for this package",
+                kind="codex",
+                url="https://example.org/private-scope",
+                excerpt="DO_NOT_DISCLOSE",
+            ),
+        )
+        sid = {
+            "unknown": "0" * 16,
+            "malformed": "https://example.org/study",
+        }.get(reference, row["id"])
+
+        async def correction(payload):
+            body = json.loads(payload["messages"][-1]["content"])
+            rejected = body["observations"][-1]["result"]
+            assert rejected["state"] == "rejected"
+            assert rejected["error"] == "invalid_source"
+            assert rejected["source_ids"] == []
+            assert "DO_NOT_DISCLOSE" not in json.dumps(payload)
+            return reply(
+                action("ask", question="Please supply a source or allow search.")
+            )
+
+        s.engine.providers.turns = [reply(action(tool, source=sid)), correction]
+        spec.update(allowed_tools=[tool])
+        s.archive.set_web_allowance(pid, 2)
+        key = await start(s, spec)
+        await finish(s)
+        info = await s.call("mission_status", key)
+        assert info["status"] == "needs_input", info
+        assert info["usage"]["calls"] == 2 and info["usage"]["web"] == 0
+        assert not info["artifacts"] and not info["packages"][0]["source_ids"]
+        assert s.archive.web_allowance(pid) == 2
+        rejected = [e for e in info["events"] if e["kind"] == "tool_rejected"]
+        assert len(rejected) == 1 and rejected[0]["tool"] == tool
+        first_payload = s.engine.providers.calls[0][2]
+        assert tool not in [t["function"]["name"] for t in first_payload["tools"]]
+        recovered, _ = setup(tmp_path)
+        restored = await recovered.call("mission_status", key)
+        assert restored["status"] == "needs_input"
+        assert any(e["kind"] == "tool_rejected" for e in restored["events"])
+
+    asyncio.run(run())
+
+
+def test_bad_fetch_then_search_fetch_and_submit(tmp_path, monkeypatch):
+    requests = []
+
+    async def fake(provider, query, key):
+        requests.append((provider, query))
+        if provider == "fetch":
+            return dict(
+                title="Public case", markdown="A verifiable public service case."
+            )
+        return dict(
+            search_results=[
+                dict(
+                    url="https://example.org/case",
+                    title="Public case",
+                    snippet="A case candidate.",
+                )
+            ]
+        )
+
+    monkeypatch.setattr(web, "request", fake)
+
+    async def run():
+        s, spec = setup(tmp_path)
+
+        async def fetch_after_search(payload):
+            body = json.loads(payload["messages"][-1]["content"])
+            result = body["observations"][-1]["result"]["results"][0]
+            tools = {t["function"]["name"]: t["function"] for t in payload["tools"]}
+            assert tools["kimi_fetch"]["parameters"]["properties"]["source"][
+                "enum"
+            ] == [result["id"]]
+            return reply(action("kimi_fetch", source=result["id"]))
+
+        async def report(payload):
+            observations = json.loads(payload["messages"][-1]["content"])[
+                "observations"
+            ]
+            assert observations[0]["result"]["error"] == "invalid_source"
+            evidence = observations[-1]["result"]["results"][0]
+            assert evidence["kind"] == "fetch"
+            return reply(submit(sid=evidence["id"]))
+
+        s.engine.providers.turns = [
+            reply(action("kimi_fetch", source="f" * 16)),
+            reply(action("kimi_basic", query="public customer service case")),
+            fetch_after_search,
+            report,
+        ]
+        spec.update(
+            allowed_tools=["kimi_basic", "kimi_fetch"],
+            packages=[dict(worker="kimi", goal="Find a public case")],
+        )
+        s.archive.set_web_allowance(spec["project"], 3)
+        key = await start(s, spec)
+        await finish(s)
+        info = await s.call("mission_status", dict(key, events=50))
+        assert info["status"] == "review", info
+        assert info["usage"]["calls"] == 4 and info["usage"]["web"] == 2
+        assert info["artifacts"] == 1 and info["sources"] == 2
+        assert [provider for provider, _ in requests] == ["basic", "fetch"]
+        assert s.archive.web_allowance(spec["project"]) == 1
+        artifact = await s.call(
+            "mission_result", dict(key, artifact_id=info["packages"][0]["current"][0])
+        )
+        assert "testable conclusion" in artifact["text"]
+
+    asyncio.run(run())
+
+
+def test_rejected_source_does_not_abort_other_actions_in_batch(tmp_path):
+    async def run():
+        s, spec = setup(
+            tmp_path,
+            reply(
+                action("source_get", source="0" * 16),
+                action("files_search", root="1" * 16),
+            ),
+            reply(
+                action("finish", content="Completed the authorized directory check.")
+            ),
+        )
+        folder = tmp_path / "docs"
+        folder.mkdir()
+        (folder / "note.md").write_text("authorized", encoding="utf8")
+        root = s.archive.bind(spec["project"], str(folder))
+        s.engine.providers.turns[0]["actions"][1]["args"]["root"] = root
+        spec.update(root_ids=[root], allowed_tools=["source_get", "files_search"])
+        key = await start(s, spec)
+        await finish(s)
+        info = await s.call("mission_status", key)
+        assert info["status"] == "review"
+        observations = json.loads(
+            s.engine.providers.calls[1][2]["messages"][-1]["content"]
+        )["observations"]
+        assert observations[0]["result"]["state"] == "rejected"
+        assert observations[1]["result"]["files"] == ["note.md"]
 
     asyncio.run(run())
 
@@ -523,3 +809,258 @@ def test_normalized_calls_strip_private_fields():
     raw["choices"][0]["finish_reason"] = "length"
     row = normalize_turn(raw)
     assert row["tokens"]["output_tokens"] == 13 and row["error"] and not row["actions"]
+
+
+def test_plain_text_provider_response_becomes_report_delivery():
+    row = normalize_turn(
+        {
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {"content": "A complete, reviewable report."},
+                }
+            ],
+            "usage": {"prompt_tokens": 9, "completion_tokens": 7},
+        }
+    )
+    assert row["error"] == ""
+    assert row["actions"] == [
+        action("finish", content="A complete, reviewable report.")
+    ]
+
+
+def test_unspecified_mission_budget_uses_no_agora_quota(tmp_path):
+    async def run():
+        s, spec = setup(tmp_path, reply(action("finish", content="Long-form report.")))
+        key = await start(s, spec)
+        await finish(s)
+        detail = await s.call("mission_status", key)
+        assert detail["status"] == "review"
+        assert all(cap is None for cap in detail["budget"].values())
+        assert s.engine.providers.calls[0][3] is None
+
+    asyncio.run(run())
+
+
+def test_mission_accepts_more_than_two_packages(tmp_path):
+    async def run():
+        s, spec = setup(
+            tmp_path,
+            reply(action("finish", content="First.")),
+            reply(action("finish", content="Second.")),
+            reply(action("finish", content="Third.")),
+        )
+        spec["packages"] = [
+            {"worker": "deepseek", "goal": f"Part {n}"} for n in range(3)
+        ]
+        key = await start(s, spec)
+        await finish(s)
+        detail = await s.call("mission_status", key)
+        assert detail["status"] == "review"
+        assert len(detail["packages"]) == 3
+        assert detail["usage"]["calls"] == 3
+
+    asyncio.run(run())
+
+
+def test_more_than_six_tool_actions_can_run_in_one_response(tmp_path, monkeypatch):
+    queries = []
+
+    async def fake(provider, query, key):
+        queries.append(query)
+        return {"message": {"items": []}}
+
+    monkeypatch.setattr(web, "request", fake)
+
+    async def run():
+        actions = [action("crossref", query=f"management topic {n}") for n in range(7)]
+        actions.append(action("finish", content="Seven free searches completed."))
+        s, spec = setup(tmp_path, reply(*actions))
+        spec.update(allowed_tools=["crossref"])
+        key = await start(s, spec)
+        await finish(s)
+        detail = await s.call("mission_status", dict(key, events=50))
+        assert detail["status"] == "review"
+        assert len(queries) == 7
+        assert sum(event.get("kind") == "tool" for event in detail["events"]) == 7
+
+    asyncio.run(run())
+
+
+def test_truncated_turn_gets_delivery_only_recovery(tmp_path):
+    async def run():
+        cut = dict(
+            tokens={"input_tokens": 100, "output_tokens": 9000},
+            actions=[],
+            error="truncated",
+            error_kind="truncated",
+        )
+        s, spec = setup(
+            tmp_path,
+            cut,
+            reply(action("finish", content="Recovered final report.")),
+        )
+        key = await start(s, spec)
+        await finish(s)
+        detail = await s.call("mission_status", dict(key, events=50))
+        assert detail["status"] == "review"
+        assert detail["usage"]["calls"] == 2
+        assert any(e["kind"] == "delivery_repair" for e in detail["events"])
+        repair_tools = {
+            tool["function"]["name"] for tool in s.engine.providers.calls[1][2]["tools"]
+        }
+        assert repair_tools == {"finish", "submit"}
+
+    asyncio.run(run())
+
+
+def test_native_model_capabilities_are_used_without_low_effort_override():
+    from backend.providers import Providers
+
+    assert Providers.context_window("kimi", "kimi-k3.1-pro") == 1_000_000
+    assert Providers.output_limit("kimi", "kimi-k3.1-pro") == 1_048_576
+    assert Providers.context_window("deepseek", "deepseek-flash") == 1_000_000
+    assert Providers.output_limit("deepseek", "deepseek-flash") == 384_000
+
+
+def test_provider_request_uses_native_output_capacity_and_default_reasoning(
+    monkeypatch,
+):
+    from backend.providers import Providers
+
+    sent = []
+
+    class Response:
+        status_code = 200
+
+        def json(self):
+            return {
+                "choices": [
+                    {
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "tool_calls": [
+                                {
+                                    "function": {
+                                        "name": "finish",
+                                        "arguments": '{"content":"report"}',
+                                    }
+                                }
+                            ]
+                        },
+                    }
+                ],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 4},
+            }
+
+    class Client:
+        def __init__(self, **kwargs):
+            assert kwargs["timeout"] is None
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, url, json, headers):
+            sent.append(json)
+            return Response()
+
+    monkeypatch.setattr("backend.providers.httpx.AsyncClient", Client)
+
+    async def run():
+        provider = Providers()
+        provider.session["kimi"] = "test-key-never-displayed"
+        native = provider.output_limit("kimi", "kimi-k3.1-pro")
+        await provider.turn(
+            "kimi",
+            "kimi-k3.1-pro",
+            {"messages": [], "tools": []},
+            native,
+        )
+        assert sent[0]["max_completion_tokens"] == native
+        assert "reasoning_effort" not in sent[0]
+
+    asyncio.run(run())
+
+
+def test_crossref_abstract_keeps_content_until_source_storage_boundary():
+    abstract = "Full abstract sentence. " * 100
+    rows = web.parse(
+        "crossref",
+        {
+            "message": {
+                "items": [
+                    {
+                        "URL": "https://doi.org/10.5555/example",
+                        "title": ["A long abstract"],
+                        "abstract": abstract,
+                    }
+                ]
+            }
+        },
+        "research topic",
+    )
+    assert rows and rows[0]["excerpt"] == abstract.strip()
+
+
+def test_history_window_tracks_provider_context_capacity_instead_of_fixed_bytes():
+    from backend.agent_tools import payload
+    from backend import budget
+
+    run = {
+        "goal": "Research question",
+        "deliverables": ["report.md"],
+        "acceptance": ["Explain an alternative"],
+        "root_ids": [],
+        "source_ids": [],
+        "feedback": "",
+        "allowed_tools": [],
+        "history": [
+            {"tool": "files_read", "arguments": {}, "result": {"text": "x" * 50000}}
+        ],
+        "budget": {key: None for key in budget.FIELDS},
+        "usage": budget.empty_usage(),
+    }
+    mission = {
+        "goal": "Research question",
+        "constraints": "",
+        "budget": {key: None for key in budget.FIELDS},
+        "soft_budget": False,
+        "runs": [run],
+        "review_web": 0,
+    }
+    full = json.loads(
+        payload(None, mission, run, context_limit=1_000_000)["messages"][1]["content"]
+    )
+    assert len(full["observations"][0]["result"]["text"]) == 50000
+    clipped = json.loads(
+        payload(None, mission, run, context_limit=12_000)["messages"][1]["content"]
+    )
+    assert not clipped["observations"]
+    assert "省略了 1 条" in clipped["contract"]["context_note"]
+
+
+def test_long_finish_report_is_not_rejected_by_small_character_limit(tmp_path):
+    async def run():
+        body = "Research finding. " * 7000
+        s, spec = setup(tmp_path, reply(action("finish", content=body)))
+        key = await start(s, spec)
+        await finish(s)
+        detail = await s.call("mission_status", key)
+        assert detail["status"] == "review"
+        artifact_id = detail["packages"][0]["current"][0]
+        pieces = []
+        offset = 0
+        while True:
+            artifact = await s.call(
+                "mission_result", dict(key, artifact_id=artifact_id, offset=offset)
+            )
+            pieces.append(artifact["text"])
+            if artifact["next"] is None:
+                break
+            offset = artifact["next"]
+        assert "".join(pieces) == body
+
+    asyncio.run(run())

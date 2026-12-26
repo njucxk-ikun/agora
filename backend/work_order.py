@@ -1,24 +1,30 @@
 """Natural-language work-order contracts for the Agora v1 main controller."""
 
-from typing import Annotated, Literal
+from typing import Literal
 
 from pydantic import Field
 
 from .contracts import Strict
-from .mission_contracts import Id, Ids, Names, Request
+from .mission_contracts import (
+    Constraints,
+    Goal,
+    Id,
+    Label,
+    Names,
+    Request,
+    SourceIds,
+)
 
 
 class WorkOrder(Strict):
     project: Id
     request_id: Request
-    goal: Annotated[str, Field(min_length=1, max_length=12000)]
-    worker: Literal["auto", "deepseek", "kimi"] = "auto"
-    acceptance: list[Annotated[str, Field(min_length=1, max_length=1000)]] = Field(
-        default_factory=list, max_length=12
-    )
-    constraints: str = Field(default="", max_length=4000)
-    root_ids: Ids = Field(default_factory=list, max_length=8)
-    source_ids: Ids = Field(default_factory=list, max_length=24)
+    goal: Goal
+    worker: Literal["auto", "deepseek", "kimi", "codex"] = "auto"
+    acceptance: list[Label] = Field(default_factory=list)
+    constraints: Constraints = ""
+    root_ids: list[Id] | None = None
+    source_ids: SourceIds = Field(default_factory=list)
     allowed_tools: Names | None = None
     confirm: bool = False
     profile: Literal["standard", "deep"] = "standard"

@@ -10,6 +10,9 @@ try {
   const button = (name) => page.getByRole("button", { name, exact: true });
   await page.goto("http://127.0.0.1:8767/");
   await page.getByRole("heading", { name: "研究后台" }).waitFor();
+  // Seeded backend activity is not an authenticated MCP request.
+  await page.getByText("MCP 等待首次调用", { exact: true }).waitFor();
+  await page.getByText("主控按需读取", { exact: true }).waitFor();
   await page.getByRole("button", { name: "授权只读目录" }).waitFor();
   const root = process.env.AGORA_TEST_ROOT;
   await page.getByLabel("研究目录路径").fill(root);
@@ -30,7 +33,7 @@ try {
   await page.getByRole("button", { name: "授权只读目录" }).waitFor();
   await page
     .locator(".missionList")
-    .getByText("Synthetic mission UI verification task", { exact: true })
+    .getByText(/^Synthetic mission UI verification task/)
     .waitFor();
   await page
     .locator(".missionDetail")
@@ -41,6 +44,59 @@ try {
     .getByText(/identify alternative cause · 通过/)
     .waitFor();
   await page.getByText(/^report\.md · \d+ bytes$/).waitFor();
+  const goal = page.getByRole("region", { name: "完整任务主题" });
+  const fullGoal = await goal.textContent();
+  assert(fullGoal.includes("LongUnbrokenTitle"));
+  for (const width of [1920, 1440, 1280, 1024, 821, 820, 768, 390, 320]) {
+    await page.setViewportSize({ width, height: 925 });
+    assert(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+      `Long mission goal overflows page at ${width}px`,
+    );
+    const geometry = await goal.evaluate((element) => {
+      const card = element.closest(".missionDetail").getBoundingClientRect();
+      const box = element.getBoundingClientRect();
+      return {
+        fits: box.left >= card.left && box.right <= card.right,
+        wraps: element.scrollWidth <= element.clientWidth + 1,
+        scrolls: element.scrollHeight > element.clientHeight,
+      };
+    });
+    assert.deepEqual(geometry, { fits: true, wraps: true, scrolls: true });
+    const choice = page.locator(".missionChoice b").first();
+    assert(
+      await choice.evaluate(
+        (element) =>
+          element.getBoundingClientRect().height <=
+          parseFloat(getComputedStyle(element).lineHeight) * 3 + 1,
+      ),
+    );
+    assert.equal(
+      await page.locator(".missionChoice").first().getAttribute("title"),
+      fullGoal,
+    );
+    const packageGoal = page.locator(".missionPackageGoal");
+    assert(
+      await packageGoal.evaluate(
+        (element) => element.scrollHeight > element.clientHeight,
+      ),
+    );
+    assert(
+      await packageGoal.evaluate(
+        (element) =>
+          element.getBoundingClientRect().height <=
+          parseFloat(getComputedStyle(element).lineHeight) * 6 + 1,
+      ),
+    );
+  }
+  await goal.focus();
+  await page.keyboard.press("End");
+  await page.waitForFunction(
+    () => document.querySelector(".missionGoal").scrollTop > 0,
+  );
+  await page.setViewportSize({ width: 1440, height: 925 });
   await page.screenshot({ path: ".work/dashboard.png" });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: ".work/dashboard-mobile.png" });
@@ -98,7 +154,7 @@ try {
   await button("关闭").click();
   assert.deepEqual(errors, []);
   console.log(
-    "PASS browser: multi-step mission report, acceptance, artifact, approval, demo, history and mobile.",
+    "PASS browser: long mission goals at 9 viewport sizes, keyboard scrolling, report, acceptance, artifact, approval, demo, history and mobile.",
   );
 } finally {
   await browser.close();

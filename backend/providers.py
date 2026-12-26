@@ -20,9 +20,83 @@ HOSTS = {
 FILES = {"deepseek": "Deepseek.txt", "kimi": "Kimi.txt"}
 ENV = {"deepseek": "DEEPSEEK_API_KEY", "kimi": "MOONSHOT_API_KEY"}
 
+# Native limits published for the configured first-party model families. Unknown
+# model aliases use the provider's own defaults rather than an Agora-side cap.
+NATIVE_CAPABILITIES = {
+    "deepseek": {"context": 1_000_000, "output": 384_000},
+    "kimi-k3.1-pro": {"context": 1_000_000, "output": 1_048_576},
+}
+
 
 class ServiceError(Exception):
     pass
+
+
+def _safe_provider_tag(value):
+    if not isinstance(value, str) or not value:
+        return None
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", value)[:80]
+
+
+def _provider_failure(response):
+    """Keep useful HTTP diagnostics without persisting raw provider responses."""
+    payload = {}
+    try:
+        body = response.json()
+        if isinstance(body, dict):
+            error = body.get("error")
+            if isinstance(error, dict):
+                payload = error
+            elif isinstance(error, str):
+                payload = {"message": error}
+    except (ValueError, TypeError, AttributeError):
+        pass
+
+    code = payload.get("code")
+    error_type = payload.get("type")
+    message = payload.get("message")
+    status = response.status_code
+    combined = " ".join(
+        value for value in (code, error_type, message) if isinstance(value, str)
+    ).lower()
+    category = {
+        400: "请求或参数错误",
+        401: "身份验证失败",
+        402: "账户余额或计费问题",
+        403: "账户权限或策略限制",
+        404: "接口或模型不可用",
+    }.get(status)
+    if status == 429:
+        if any(word in combined for word in ("quota", "balance", "credit", "billing")):
+            category = "账户额度或计费限制"
+        elif any(
+            word in combined
+            for word in ("rate", "rpm", "tpm", "limit", "capacity", "overload")
+        ):
+            category = "请求频率或服务容量限制"
+        else:
+            category = "请求被限流，服务方未返回可分类原因"
+    elif status >= 500:
+        category = "服务方内部错误"
+    category = category or "服务请求失败"
+
+    details = [f"HTTP {status}", category]
+    for name, value in (("error_code", code), ("error_type", error_type)):
+        tag = _safe_provider_tag(value)
+        if tag:
+            details.append(f"{name}={tag}")
+    for header, label in (
+        ("retry-after", "retry_after"),
+        ("x-request-id", "request_id"),
+        ("request-id", "request_id"),
+        ("x-trace-id", "trace_id"),
+        ("x-kimi-request-id", "request_id"),
+    ):
+        value = response.headers.get(header)
+        tag = _safe_provider_tag(value)
+        if tag and not any(item.startswith(label + "=") for item in details):
+            details.append(f"{label}={tag}")
+    return "模型请求失败，" + "，".join(details) + "。"
 
 
 def codex_info():
@@ -76,36 +150,64 @@ class Providers:
                 return ""
         return key if re.fullmatch(r"[a-zA-Z0-9._~-]{12,300}", key) else ""
 
+    def available(self, name):
+        if name == "codex":
+            return bool(codex_cmd()) and codex_info()[0] != "配置无法解析"
+        return bool(self.key(name))
+
+    @staticmethod
+    def model_label(name):
+        if name == "codex":
+            host, _ = codex_info()
+            return "Codex CLI · " + host
+        return name
+
     def status(self):
         return {
-            "codex": bool(codex_cmd()),
+            "codex": self.available("codex"),
             "origin": codex_info()[0],
             **{name: bool(self.key(name)) for name in FILES},
         }
 
+    @staticmethod
+    def capabilities(provider, model):
+        if provider == "deepseek" and model.startswith("deepseek-"):
+            return NATIVE_CAPABILITIES["deepseek"]
+        if provider == "kimi" and model.startswith("kimi-k3.1-pro"):
+            return NATIVE_CAPABILITIES["kimi-k3.1-pro"]
+        return {"context": None, "output": None}
+
+    @classmethod
+    def context_window(cls, provider, model):
+        return cls.capabilities(provider, model)["context"]
+
+    @classmethod
+    def output_limit(cls, provider, model):
+        return cls.capabilities(provider, model)["output"]
+
     async def turn(self, provider, model, payload, limit):
         """One external request. Round trips never need private reasoning fields."""
+        if provider == "codex":
+            return await codex_turn(payload, limit)
         key = self.key(provider)
         if not key:
             raise ServiceError("模型未配置。")
         body = dict(payload, model=model, stream=False)
-        if provider == "deepseek":
-            body.update(max_tokens=limit, reasoning_effort="low")
-        else:
-            body["max_completion_tokens"] = limit
-            if model.startswith("kimi-k3"):
-                body["reasoning_effort"] = "low"
+        if limit is not None:
+            body[
+                "max_tokens" if provider == "deepseek" else "max_completion_tokens"
+            ] = limit
         try:
-            async with httpx.AsyncClient(timeout=150, follow_redirects=False) as client:
+            async with httpx.AsyncClient(
+                timeout=None, follow_redirects=False
+            ) as client:
                 res = await client.post(
                     HOSTS[provider],
                     json=body,
                     headers={"Authorization": "Bearer " + key},
                 )
             if res.status_code != 200:
-                raise ServiceError(
-                    f"模型请求失败 HTTP {res.status_code}，请核实模型、参数与账单。"
-                )
+                raise ServiceError(_provider_failure(res))
             return normalize_turn(res.json())
         except (httpx.HTTPError, OSError) as exc:
             raise ServiceError("连接中断，计费情况待核查。") from exc
@@ -132,19 +234,24 @@ class Providers:
             stream=False,
         )
         if provider == "deepseek":
-            data["max_tokens"] = 180 if idle else cfg.get("max_tokens", 4096)
             if idle:
+                data["max_tokens"] = 180
                 data["thinking"] = {"type": "disabled"}
-            else:
-                data["reasoning_effort"] = "low"
+            elif cfg.get("max_tokens") is not None:
+                data["max_tokens"] = cfg["max_tokens"]
+            elif self.output_limit(provider, model) is not None:
+                data["max_tokens"] = self.output_limit(provider, model)
         else:
-            data["max_completion_tokens"] = (
-                1024 if idle else cfg.get("max_tokens", 4096)
-            )
-            if model.startswith("kimi-k3"):
-                data["reasoning_effort"] = "low"
+            if idle:
+                data["max_completion_tokens"] = 1024
+            elif cfg.get("max_tokens") is not None:
+                data["max_completion_tokens"] = cfg["max_tokens"]
+            elif self.output_limit(provider, model) is not None:
+                data["max_completion_tokens"] = self.output_limit(provider, model)
         try:
-            async with httpx.AsyncClient(timeout=150, follow_redirects=False) as client:
+            async with httpx.AsyncClient(
+                timeout=None, follow_redirects=False
+            ) as client:
                 res = await client.post(
                     HOSTS[provider],
                     json=data,
@@ -200,22 +307,50 @@ def normalize_turn(obj):
         v = usage.get(alias, usage.get(key))
         if type(v) is int and v >= 0:
             tokens[key] = v
-    result = dict(tokens=tokens if len(tokens) == 2 else {}, actions=[], error="")
+    result = dict(
+        tokens=tokens if len(tokens) == 2 else {},
+        actions=[],
+        error="",
+        error_kind="",
+    )
     try:
         choice = obj["choices"][0]
         msg = choice["message"]
         if choice["finish_reason"] not in ("stop", "tool_calls", "function_call"):
-            result["error"] = "输出截断或被拒绝，请核对单轮预算。"
+            if choice["finish_reason"] == "length":
+                result.update(
+                    error="模型输出触及本次请求的原生长度上限。",
+                    error_kind="truncated",
+                )
+            else:
+                result.update(
+                    error="模型请求被服务商拒绝或过滤。",
+                    error_kind="rejected",
+                )
             return result
         calls = msg.get("tool_calls") or []
         if not calls and msg.get("function_call"):
             calls = [{"function": msg["function_call"]}]
         if not calls:
-            # Some compatible endpoints return the submit body directly.
-            if choice["finish_reason"] != "stop":
+            # Text-only compatible responses become a normal report candidate.
+            content = msg.get("content")
+            if (
+                choice["finish_reason"] != "stop"
+                or not isinstance(content, str)
+                or not content.strip()
+            ):
                 raise ValueError()
-            calls = [{"function": {"name": "submit", "arguments": msg["content"]}}]
-        if not 1 <= len(calls) <= 6:
+            calls = [
+                {
+                    "function": {
+                        "name": "finish",
+                        "arguments": json.dumps(
+                            {"content": content}, ensure_ascii=False
+                        ),
+                    }
+                }
+            ]
+        if not calls:
             raise ValueError()
         for item in calls:
             fn = item["function"]
@@ -225,11 +360,109 @@ def normalize_turn(obj):
                 raise ValueError()
             result["actions"].append(dict(name=fn["name"], args=args))
     except (ValueError, TypeError, KeyError, AttributeError, IndexError):
-        result.update(error="模型没有返回完整的工具调用或结构化交付。", actions=[])
+        result.update(
+            error="模型没有返回完整的工具调用或可保存的交付。",
+            error_kind="invalid_delivery",
+            actions=[],
+        )
     return result
 
 
-async def codex(prompt):
+def codex_action_schema(tools):
+    variants = []
+    for item in tools:
+        function = item.get("function", {})
+        name = function.get("name")
+        parameters = function.get("parameters")
+        if not isinstance(name, str) or not isinstance(parameters, dict):
+            continue
+        variants.append(
+            {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "enum": [name]},
+                    "args": parameters,
+                },
+                "required": ["name", "args"],
+                "additionalProperties": False,
+            }
+        )
+    if not variants:
+        raise ServiceError("Codex 工作包没有获准的 Agora 工具。")
+    return {
+        "type": "object",
+        "properties": {
+            "actions": {
+                "type": "array",
+                "items": {"anyOf": variants},
+                "minItems": 1,
+            }
+        },
+        "required": ["actions"],
+        "additionalProperties": False,
+    }
+
+
+async def codex_turn(payload, limit):
+    tools = payload.get("tools")
+    messages = payload.get("messages")
+    if (
+        not isinstance(tools, list)
+        or not isinstance(messages, list)
+        or len(messages) < 2
+    ):
+        raise ServiceError("Codex 工作包请求格式异常。")
+    schema = codex_action_schema(tools)
+    prompt = (
+        "你是 Agora 的一个 Codex 执行者。本轮只返回符合 JSON Schema 的 actions 对象。"
+        "每个 action 只能使用下面授权的工具名与参数。工具调用结果会在下一轮作为 observation 提供。"
+        "不要尝试运行 shell、联网、调用 MCP 或读取本机文件。不要输出推理过程或 Markdown。\n\n"
+        "工作包执行指引\n"
+        + str(messages[0].get("content", ""))
+        + "\n\n工作令、合同与已授权观察\n"
+        + str(messages[1].get("content", ""))
+        + "\n\n本轮可用工具\n"
+        + json.dumps(tools, ensure_ascii=False)
+    )
+    if limit is not None:
+        prompt += f"\n\n本轮输出预算约为 {limit} token，请据此组织 action。"
+    prompt += (
+        "\n\n最终答复必须是一个 JSON 对象，顶层只包含 actions 数组。"
+        "每个元素包含 name 和 args，name 必须属于上面的授权工具。"
+        "args 必须符合相应工具参数定义。不得添加 Markdown 围栏或其他文本。\n"
+        "JSON Schema：" + json.dumps(schema, ensure_ascii=False, separators=(",", ":"))
+    )
+    result_text, _, usage = await codex(prompt, timeout=None)
+    tokens = {}
+    if type(usage.get("input")) is int and type(usage.get("output")) is int:
+        tokens = {
+            "input_tokens": usage["input"],
+            "output_tokens": usage["output"],
+        }
+    try:
+        result = json.loads(result_text)
+        actions = result["actions"]
+        allowed = {item["function"]["name"] for item in tools}
+        if not isinstance(actions, list) or not actions:
+            raise ValueError()
+        if any(
+            not isinstance(action, dict)
+            or action.get("name") not in allowed
+            or not isinstance(action.get("args"), dict)
+            for action in actions
+        ):
+            raise ValueError()
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return {
+            "tokens": tokens,
+            "actions": [],
+            "error": "Codex 没有返回符合工作包工具合同的 JSON action。",
+            "error_kind": "invalid_delivery",
+        }
+    return {"tokens": tokens, "actions": actions, "error": "", "error_kind": ""}
+
+
+async def codex(prompt, timeout=240):
     prefix = codex_cmd()
     if not prefix:
         raise ServiceError("未找到 Codex CLI，请先安装。")
@@ -271,8 +504,11 @@ async def codex(prompt):
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
         try:
-            raw, _ = await asyncio.wait_for(
-                proc.communicate(prompt.encode("utf-8")), timeout=240
+            communication = proc.communicate(prompt.encode("utf-8"))
+            raw, _ = (
+                await asyncio.wait_for(communication, timeout=timeout)
+                if timeout is not None
+                else await communication
             )
         except (asyncio.CancelledError, asyncio.TimeoutError):
             if proc.returncode is None:

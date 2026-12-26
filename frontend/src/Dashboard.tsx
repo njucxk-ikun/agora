@@ -45,7 +45,10 @@ type Info = {
     state: string;
     provider?: string;
   }[];
-  memory?: { root: string; files: { key: string; name: string; bytes: number }[] };
+  memory?: {
+    root: string;
+    files: { key: string; name: string; bytes: number }[];
+  };
   workspace?: { path: string; folders: string[]; root_id?: string };
 };
 const tools: Record<string, string> = {
@@ -208,7 +211,8 @@ export function Dashboard({
             <code>{info.workspace.path}</code>
           </div>
           <small>
-            {info.workspace.folders.join(" · ")}。执行者只继承工作令明确需要的目录和工具权限。
+            {info.workspace.folders.join(" · ")}
+            。执行者只继承工作令明确需要的目录和工具权限。
           </small>
         </section>
       )}
@@ -218,13 +222,13 @@ export function Dashboard({
             <BookOpen />
             共享记忆
             <span className="stretch" />
-            <small>按任务相关性注入</small>
+            <small>主控按需读取</small>
           </h3>
           <div className="droot">
             <span>{info.memory.files.map((f) => f.name).join(" · ")}</span>
           </div>
           <small>
-            用户、人格、工作习惯和长期工作记忆由主控按需读取。记忆只提供背景，不替代当前指令或来源证据。
+            个人和项目记忆不会自动附在工作包里。请在工作令中明确需要交给执行者的背景和材料。
           </small>
         </section>
       )}
@@ -304,7 +308,7 @@ export function Dashboard({
         >
           <input
             aria-label="研究目录路径"
-            placeholder={"例如 C:/path/to/research"}
+            placeholder={"例如 F:\\研究\\组织变革"}
             value={path}
             onChange={(e) => folder(e.target.value)}
             maxLength={480}

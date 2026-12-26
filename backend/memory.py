@@ -1,10 +1,4 @@
-"""Shared, file-backed memory for the Agora v1 controller and workers.
-
-Memory is deliberately small and human-readable.  It is loaded by relevance and
-never treated as an authority over the current user request.  Project memory is
-kept separate from global memory so one project cannot silently rewrite another
-project's background.
-"""
+"""Local controller memory. Worker messages never inherit these files."""
 
 from __future__ import annotations
 
@@ -23,10 +17,10 @@ FILES = {
 
 
 DEFAULTS = {
-    "user": "# 使用者记忆\n",
-    "persona": "# 沟通风格\n",
-    "workstyle": "# 工作习惯\n\nCodex 负责任务规划与最终核验。\n",
-    "long_term": "# 长期工作记忆\n",
+    "user": "# 使用者记忆\n\n由用户按需维护。\n",
+    "persona": "# 人格记忆\n\n由用户按需维护。\n",
+    "workstyle": "# 工作习惯记忆\n\nCodex 负责任务规划与最终核验。\n",
+    "long_term": "# 长期工作记忆\n\n由用户按需维护。\n",
 }
 
 
@@ -87,10 +81,9 @@ class Memory:
         self._atomic_write(self.project_path(project), text.strip() + "\n")
 
     def context(self, project: str, query: str = "", limit: int = 9000) -> str:
-        """Return a compact shared-memory excerpt for a controller or worker."""
+        """Return local background for the controller only."""
         query_terms = {
-            x.casefold()
-            for x in re.findall(r"[\w\u4e00-\u9fff]{2,}", query or "")
+            x.casefold() for x in re.findall(r"[\w\u4e00-\u9fff]{2,}", query or "")
         }
         chunks = []
         for key in ("user", "persona", "workstyle", "long_term"):
@@ -124,7 +117,17 @@ class Memory:
         for key, filename in FILES.items():
             path = self.root / filename
             rows.append(
-                {"key": key, "name": filename, "bytes": path.stat().st_size if path.exists() else 0}
+                {
+                    "key": key,
+                    "name": filename,
+                    "bytes": path.stat().st_size if path.exists() else 0,
+                }
             )
-        rows.append({"key": "projects", "name": "projects/", "bytes": sum(p.stat().st_size for p in self.projects.glob("*.md"))})
+        rows.append(
+            {
+                "key": "projects",
+                "name": "projects/",
+                "bytes": sum(p.stat().st_size for p in self.projects.glob("*.md")),
+            }
+        )
         return {"root": str(self.root), "files": rows, "updated": now()}

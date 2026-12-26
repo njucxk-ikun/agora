@@ -2,7 +2,7 @@
 
 ## 状态
 
-v0.5 已实现。离线测试、前端测试与生产构建通过，浏览器端到端和 Codex MCP stdio 工具发现通过。DeepSeek 与 Kimi 各完成一次受限的两轮工作包联调，Codex 已核验并接受两份虚构题报告。验证记录见 [VALIDATION.md](VALIDATION.md)。
+v0.5 已实现。离线测试、前端测试与生产构建通过，浏览器端到端和 Codex MCP stdio 工具发现通过。DeepSeek 与 Kimi 各完成一次受限的两轮工作包联调，Codex 已核验并接受两份虚构题报告。详细验证和用量见 [VALIDATION.md](VALIDATION.md)。
 
 本版本没有证明真实研究任务的效果提升，也没有证明自定义模型网关会自动选择 Agora 工具。当前 Codex 对话仍持有启动时注入的旧版 14 工具清单，新启动的独立 MCP 会话已发现服务端的 18 个工具。DSH 与 Kimi Code 尚未接入，ChatGPT Work 云端仍未连接本机服务。
 

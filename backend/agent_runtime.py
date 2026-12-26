@@ -70,14 +70,6 @@ class Runtime:
         r.update(status=state, error=msg)
         self.record(m, r, state, msg)
 
-    def capacity(self, n):
-        busy = sum(
-            t["status"] in {"planning", "checking", "running", "confirm", "pausing"}
-            for t in self.engine.tasks.values()
-        )
-        if busy + len(self.jobs) + n > 4:
-            raise ValueError("同时运行最多四项，请稍后处理。")
-
     def start(self, s):
         clean(s.model_dump_json(), self.engine.providers)
         existing = self.ledger.replay(s)
@@ -120,7 +112,16 @@ class Runtime:
         runs = []
         for package in s.packages:
             worker = package.worker
-            if not self.engine.providers.key(worker):
+            available = getattr(self.engine.providers, "available", None)
+            is_available = (
+                available(worker)
+                if available
+                else bool(
+                    self.engine.providers.status().get(worker)
+                    or self.engine.providers.key(worker)
+                )
+            )
+            if not is_available:
                 raise ValueError("执行模型未配置。")
             scope = {}
             for key in ("root_ids", "source_ids", "allowed_tools"):
@@ -139,7 +140,10 @@ class Runtime:
             r = dict(
                 id=uid(),
                 worker=worker,
-                model=self.engine.cfg[worker],
+                model=self.engine.cfg.get(worker)
+                or getattr(self.engine.providers, "model_label", lambda name: name)(
+                    worker
+                ),
                 rate=self.engine.cfg["rates"].get(worker),
                 created=now(),
                 goal=package.goal,
@@ -161,7 +165,6 @@ class Runtime:
             )
             broker.check_permissions(self, m, r)
             runs.append(r)
-        self.capacity(sum(r["status"] == "queued" for r in runs))
         m["runs"].extend(runs)
         self.record(
             m,
@@ -179,11 +182,19 @@ class Runtime:
     def launch(self, m, r):
         rid = r["id"]
         t = now()
-        m["deadline"] = m["deadline"] or t + 1000 * m["budget"]["seconds"]
+        task_seconds = m["budget"].get("seconds")
+        m["deadline"] = m["deadline"] or (
+            t + 1000 * task_seconds if task_seconds is not None else None
+        )
         r.update(
             status="running",
             error="",
-            deadline=r["deadline"] or t + 1000 * r["budget"]["seconds"],
+            deadline=r["deadline"]
+            or (
+                t + 1000 * r["budget"]["seconds"]
+                if r["budget"].get("seconds") is not None
+                else None
+            ),
         )
         self.record(m, r, "running", "开始执行。")
         job = asyncio.create_task(self.run(m, r))
@@ -231,14 +242,17 @@ class Runtime:
         if action == "revise" and (not s.feedback or not s.run_id):
             raise ValueError("返工必须指定工作包并给出改动意见。")
         if again or action == "approve":
-            self.capacity(len(targets))
             for r in targets:
                 if r["id"] in self.jobs:
                     raise ValueError("工作包还在收尾。")
                 if r["status"] == "needs_input" and not s.feedback:
                     raise ValueError("请先答复工作包的问题。")
                 if (
-                    (not m.get("soft_budget") and budget.left(m, r, "calls") <= 0)
+                    (
+                        not m.get("soft_budget")
+                        and budget.left(m, r, "calls") is not None
+                        and budget.left(m, r, "calls") <= 0
+                    )
                     or (m["deadline"] and m["deadline"] <= now())
                     or (r["deadline"] and r["deadline"] <= now())
                 ):
@@ -276,7 +290,8 @@ class Runtime:
         return m
 
     def reserve(self, m, r):
-        if budget.left(m, r, "web") <= 0:
+        web_left = budget.left(m, r, "web")
+        if web_left is not None and web_left <= 0:
             raise budget.Exhausted("任务付费网页额度不足。")
         counter = r["usage"] if r else m
         field = "web" if r else "review_web"
@@ -294,59 +309,132 @@ class Runtime:
             self.stop(m, r, "paused", "已暂停，继续前请核对用量。")
         if r["status"] != "running":
             return False
-        if budget.time_left(m, r) <= 0:
+        remaining = budget.time_left(m, r)
+        if remaining is not None and remaining <= 0:
             raise budget.Exhausted("已到执行期限。")
         broker.check_permissions(self, m, r)
         return True
 
     async def turn(self, m, r):
-        payload = broker.payload(self, m, r)
+        context_limit = getattr(
+            self.engine.providers, "context_window", lambda provider, model: None
+        )(r["worker"], r["model"])
+        provider_output = getattr(
+            self.engine.providers, "output_limit", lambda provider, model: None
+        )(r["worker"], r["model"])
+        payload = broker.payload(self, m, r, context_limit=context_limit)
         clean(encode(payload), self.engine.providers)
-        cap = budget.begin(m, r, payload, self.engine.cfg["limit"])
-        n = r["usage"]["calls"]
-        self.record(m, r, "model_start", f"第 {n} 轮 · {r['model']}", limit=cap)
-        try:
-            result = await asyncio.wait_for(
-                self.engine.providers.turn(r["worker"], r["model"], payload, cap),
-                min(160, budget.time_left(m, r)),
+
+        async def request(candidate, label):
+            cap = budget.begin(
+                m,
+                r,
+                candidate,
+                self.engine.cfg.get("limit"),
+                provider_output=provider_output,
+                context_limit=context_limit,
             )
-        except BaseException:
-            budget.settle(r, {})
-            self.record(m, r, "unknown", f"第 {n} 轮中断，用量未知。")
-            raise
+            n = r["usage"]["calls"]
+            self.record(
+                m, r, "model_start", f"第 {n} 轮 · {r['model']} · {label}", limit=cap
+            )
+            try:
+                result = await asyncio.wait_for(
+                    self.engine.providers.turn(r["worker"], r["model"], candidate, cap),
+                    budget.time_left(m, r),
+                )
+            except BaseException:
+                budget.settle(r, {})
+                self.record(m, r, "unknown", f"第 {n} 轮中断，用量未知。")
+                raise
+            tokens = result.get("tokens") or {}
+            budget.settle(r, tokens if len(tokens) == 2 else {})
+            self.record(
+                m,
+                r,
+                "model_end",
+                f"第 {n} 轮返回。",
+                tokens=tokens if len(tokens) == 2 else "unknown",
+            )
+            return result
+
+        result = await request(payload, "执行")
         if r["status"] == "cancelled":
             return
-        tokens = result["tokens"]
-        budget.settle(r, tokens)
-        self.record(m, r, "model_end", f"第 {n} 轮返回。", tokens=tokens or "unknown")
+        if (
+            result.get("error_kind") in {"truncated", "invalid_delivery"}
+            and len(result.get("tokens") or {}) == 2
+        ):
+            repair = dict(payload)
+            repair["messages"] = list(payload["messages"])
+            repair["messages"][0] = dict(
+                repair["messages"][0],
+                content=(
+                    repair["messages"][0]["content"]
+                    + "\n本轮交付没有完整返回。请依据现有工作令和工具观察，直接提交完整但聚焦的最终报告。"
+                    "不要重新调用检索、文件或其他执行工具，只使用 finish 或 submit 完成交付。"
+                ),
+            )
+            repair["tools"] = [
+                tool
+                for tool in payload["tools"]
+                if tool["function"]["name"] in {"finish", "submit"}
+            ]
+            self.record(
+                m,
+                r,
+                "delivery_repair",
+                "上一轮交付被截断或格式不完整，执行一次仅限最终交付的恢复调用。",
+            )
+            result = await request(repair, "交付恢复")
+            if r["status"] == "cancelled":
+                return
         if result["error"]:
             raise ServiceError(result["error"])
         if not m.get("soft_budget") and any(
-            budget.left(m, r, k) < 0 for k in ("input_tokens", "output_tokens")
+            budget.left(m, r, k) is not None and budget.left(m, r, k) < 0
+            for k in ("input_tokens", "output_tokens")
         ):
             raise budget.Exhausted("供应商报告用量超出预估，已停止后续请求。")
         if m.get("soft_budget") and any(
-            budget.left(m, r, k) < 0 for k in ("calls", "input_tokens", "output_tokens")
+            budget.left(m, r, k) is not None and budget.left(m, r, k) < 0
+            for k in ("calls", "input_tokens", "output_tokens")
         ):
-            self.record(m, r, "budget_warning", "已超过软预算，任务继续并记录实际用量。")
-        actions = result["actions"]
-        if not 1 <= len(actions) <= 6:
-            raise ValueError("本轮工具动作数量无效，最多允许六个互不冲突的动作。")
+            self.record(
+                m, r, "budget_warning", "已超过软预算，任务继续并记录实际用量。"
+            )
+        model_result = result
+        actions = model_result["actions"]
+        if not actions:
+            raise ValueError("模型没有提交工具动作或最终交付。")
+        n = r["usage"]["calls"]
         clean(encode(actions), self.engine.providers)
         for a in actions:
             if not self.checkpoint(m, r):
                 return
             name, args = a["name"], a["args"]
             if name == "submit":
-                broker.submit(self, m, r, args)
-                return
+                try:
+                    broker.submit(self, m, r, args)
+                    return
+                except (ValueError, budget.Exhausted) as exc:
+                    message = dict(state="rejected", message=str(exc))
+                    r["history"].append(dict(tool=name, arguments=args, result=message))
+                    self.record(m, r, "delivery_rejected", str(exc), tool=name)
+                    continue
             if name == "finish":
-                broker.finish(self, m, r, args)
-                return
+                try:
+                    broker.finish(self, m, r, args)
+                    return
+                except (ValueError, budget.Exhausted) as exc:
+                    message = dict(state="rejected", message=str(exc))
+                    r["history"].append(dict(tool=name, arguments=args, result=message))
+                    self.record(m, r, "delivery_rejected", str(exc), tool=name)
+                    continue
             if name == "ask":
                 self.stop(m, r, "needs_input", broker.parse(name, args).question)
                 return
-            if not tokens:
+            if len(model_result.get("tokens") or {}) != 2:
                 raise budget.Exhausted("本轮用量未知，已保留预占额度，核对后再继续。")
             signature = encode({"tool": name, "arguments": args})
             repeats = sum(
@@ -360,11 +448,29 @@ class Runtime:
                     "suggestion": "请改变方法，或直接用 finish 提交当前可支持的结论和缺口。",
                 }
                 r["history"].append(dict(tool=name, arguments=args, result=blocked))
-                self.record(m, r, "guard", "检测到重复工具动作，已注入停止提示。", tool=name)
+                self.record(
+                    m, r, "guard", "检测到重复工具动作，已注入停止提示。", tool=name
+                )
                 continue
-            result = await asyncio.wait_for(
-                broker.perform(self, m, r, name, args), budget.time_left(m, r)
-            )
+            try:
+                result = await asyncio.wait_for(
+                    broker.perform(self, m, r, name, args), budget.time_left(m, r)
+                )
+            except broker.SourceInputError as exc:
+                # This rejection happens before any external request. Feed back a
+                # correction without widening scope or replaying a paid request.
+                result = dict(
+                    state="rejected",
+                    error="invalid_source",
+                    message=str(exc),
+                    source_ids=list(r["source_ids"]),
+                    suggestion="使用已有来源 ID，或先调用获准的搜索工具取得来源。不能取得来源时用 ask 说明阻塞。",
+                )
+                r["history"].append(dict(tool=name, arguments=args, result=result))
+                self.record(
+                    m, r, "tool_rejected", str(exc), tool=name, state="rejected"
+                )
+                continue
             if r["status"] == "cancelled":
                 return
             r["history"].append(dict(tool=name, arguments=args, result=result))

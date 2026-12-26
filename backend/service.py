@@ -10,7 +10,6 @@ from pydantic import ValidationError
 from . import web, workspace, mission_views
 from .agent_runtime import Runtime
 from .catalog import TOOLS
-from .store import now
 from .memory import Memory
 from .default_workspace import describe, ensure
 from .mission_contracts import MissionStart, Package
@@ -39,7 +38,6 @@ class Service:
         self.web = web.Web(engine.providers, self.archive)
         self.memory = Memory()
         self.default_workspace = ensure(engine.cfg.get("default_workspace") or None)
-        self.last = None
         self.requests = deque()
         self.runtime = Runtime(self)
 
@@ -61,6 +59,7 @@ class Service:
 
     def context(self, project):
         meta = self.archive.project(project)
+        provider_status = self.engine.providers.status()
         sources = self.archive.sources(project, 10)
         roots = self.archive.roots(project)
         jobs = [
@@ -81,7 +80,9 @@ class Service:
                 for s in sources
                 if s["root"] is None or any(r["id"] == s["root"] for r in roots)
             ],
-            workers=[k for k in ("deepseek", "kimi") if self.engine.providers.key(k)],
+            workers=[
+                k for k in ("deepseek", "kimi", "codex") if provider_status.get(k)
+            ],
             recent_missions=[
                 {k: m[k] for k in ("mission_id", "status", "goal", "request_id")}
                 for m in mission_views.listing(self.runtime, project)[:6]
@@ -151,7 +152,6 @@ class Service:
                 ):
                     raise ValueError("任务未允许此联网操作。")
         key = self.archive.begin(project, name, provider)
-        self.last = now()
         self.engine.rev += 1
         state = "failed"
         try:
@@ -334,26 +334,66 @@ class Service:
         self.archive.project(spec.project)
         available = self.engine.providers.status()
         if spec.worker == "auto":
-            # Research and long-context tasks prefer Kimi when available. General
-            # analysis and code-adjacent tasks prefer DeepSeek. This is a rule,
-            # not a permanent claim about either model.
-            preferred = "kimi" if any(
+            code_task = any(
+                word in spec.goal.casefold()
+                for word in (
+                    "代码",
+                    "编程",
+                    "软件",
+                    "测试",
+                    "实现",
+                    "修复",
+                    "重构",
+                    "仓库",
+                    "bug",
+                    "python",
+                    "typescript",
+                    "javascript",
+                    "后端",
+                    "前端",
+                )
+            )
+            research_task = any(
                 word in spec.goal for word in ("文献", "研究", "来源", "网页", "比较")
-            ) else "deepseek"
-            workers = [preferred, "deepseek" if preferred == "kimi" else "kimi"]
+            )
+            preferred = (
+                "codex" if code_task else "kimi" if research_task else "deepseek"
+            )
+            fallback = (
+                ["codex", "deepseek", "kimi"]
+                if code_task
+                else [
+                    preferred,
+                    "deepseek" if preferred == "kimi" else "kimi",
+                    "codex",
+                ]
+            )
+            workers = fallback
             worker = next((x for x in workers if available.get(x)), None)
         else:
             worker = spec.worker if available.get(spec.worker) else None
         if not worker:
-            raise ValueError("没有可用的 DeepSeek 或 Kimi 执行者。")
-        roots = spec.root_ids or [self._default_root(spec.project)]
-        allowed = spec.allowed_tools or [
-            "files_search",
-            "files_read",
-            "files_write",
-            "source_get",
-            "crossref",
-        ]
+            raise ValueError("没有可用的 DeepSeek、Kimi 或 Codex 执行者。")
+        allowed = (
+            spec.allowed_tools
+            if spec.allowed_tools is not None
+            else [
+                "files_search",
+                "files_read",
+                "files_write",
+                "source_get",
+                "crossref",
+            ]
+        )
+        roots = spec.root_ids
+        if roots is None:
+            roots = (
+                [self._default_root(spec.project)]
+                if any(tool.startswith("files_") for tool in allowed)
+                else []
+            )
+        if not roots:
+            allowed = [tool for tool in allowed if not tool.startswith("files_")]
         acceptance = spec.acceptance or [
             "完成工作令的核心结果",
             "说明依据、限制和未解决问题",
@@ -381,12 +421,12 @@ class Service:
             ],
             profile=spec.profile,
             confirm=spec.confirm,
-            soft_budget=True,
+            soft_budget=False,
         )
         result = await mission_views.call(self.runtime, "mission_start", mission)
         result["routing"] = {
             "selected": worker,
             "requested": spec.worker,
-            "reason": "按任务关键词、可用 provider 和当前工作令选择执行者。",
+            "reason": "按任务类型、可用执行者和当前工作令选择执行者。",
         }
         return result

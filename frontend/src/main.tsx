@@ -215,7 +215,7 @@ function App() {
     <aside className={"left " + (left ? "opened" : "")}>
       <div className="brand">
         <Mark />
-        Agora <span>v1.0 MVP</span>
+        Agora <span>v{state.version || "1.0"}</span>
       </div>
       <button className="new" onClick={reset}>
         <Layers3 />
@@ -349,10 +349,20 @@ function App() {
               {statuses[task.status]}
             </span>
           ) : !emergency ? (
-            <span className="status">
-              {state.bridge_last
-                ? "MCP 最近调用 · " + date(state.bridge_last)
-                : "MCP 等待首次调用"}
+            <span
+              className={
+                state.bridge_status === "ready" && online
+                  ? "status"
+                  : "status paused"
+              }
+            >
+              {!online
+                ? "MCP 服务未连接"
+                : state.bridge_status !== "ready"
+                  ? "MCP 桥接待检查"
+                  : state.bridge_last
+                    ? "MCP 最近成功 · " + date(state.bridge_last)
+                    : "MCP 等待首次调用"}
             </span>
           ) : (
             <button
@@ -588,8 +598,10 @@ function App() {
                     <br />
                     验收要求 · {task.dispatch.acceptance}
                     <br />
-                    单次输出上限 {task.dispatch.max_tokens}{" "}
-                    tokens。请回到原对话复核候选稿。
+                    {task.dispatch.max_tokens == null
+                      ? "按 provider 原生输出能力"
+                      : `单次输出上限 ${task.dispatch.max_tokens} tokens`}
+                    。请回到原对话复核候选稿。
                   </div>
                 )}
                 {task.demo && (
@@ -741,7 +753,7 @@ function App() {
       {dialog === "trial" && (
         <Dialog title="三方实测 · 管理幅度" close={close}>
           <div className="caseStudy">
-            <p>虚构样本和示例候选稿。回看不会调用模型。</p>
+            <p>虚构样本，实际模型回复。回看不会调用模型。</p>
             <p className="notice">
               模型用量仅为离线演示字段，不代表实际供应商账单。
             </p>

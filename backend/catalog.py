@@ -45,7 +45,7 @@ class Write(Tracked):
 
 
 class Search(Tracked):
-    query: Short
+    query: str = Field(min_length=1)
     provider: Literal["crossref", "basic", "pro"] = "crossref"
 
 
@@ -73,13 +73,13 @@ class Source(Tracked):
 class Dispatch(Scope):
     request_id: str = Field(pattern=r"^[a-zA-Z0-9._-]{6,80}$")
     worker: Provider
-    goal: str = Field(min_length=1, max_length=3000)
-    acceptance: str = Field(min_length=1, max_length=600)
+    goal: str = Field(min_length=1)
+    acceptance: str = Field(min_length=1)
     reason: Short
-    sources: list[Id] = Field(default_factory=list, max_length=4)
+    sources: list[Id] = Field(default_factory=list)
     confirm: bool = False
     skill: Literal["research", "general"] = "research"
-    max_tokens: int = Field(default=1800, ge=256, le=4096)
+    max_tokens: int | None = Field(default=None, ge=1)
 
 
 class Job(Scope):
@@ -88,7 +88,7 @@ class Job(Scope):
 
 class Result(Job):
     wait_seconds: int = Field(default=0, ge=0, le=20)
-    offset: int = Field(default=0, ge=0, le=32000)
+    offset: int = Field(default=0, ge=0)
 
 
 class Control(Job):
@@ -176,7 +176,7 @@ TOOLS = {
     "note_get": (Job, "仅读取已在后台点选采纳的第欧根尼评论。未采纳评论不会回传。"),
     "mission_start": (
         MissionStart,
-        "委派完整多步任务，1–2 个工作包共享预算。明确外发范围与模型。deliverables 填文件名。用稳定 request_id；同一 mission_id 可追加一次复核。",
+        "委派完整多步任务，可将 DeepSeek、Kimi 或本机 Codex CLI 安排为执行工作包并共享任务预算。Codex CLI 在独立临时目录以只读沙箱运行，不能直接调用 shell、MCP 或网页。未填写预算时不施加 Agora 自设额度。明确外发范围与模型。deliverables 填文件名。用稳定 request_id；同一 mission_id 可追加复核。",
     ),
     "mission_status": (
         MissionStatus,
@@ -192,7 +192,7 @@ TOOLS = {
     ),
     "work_order": (
         WorkOrder,
-        "以自然语言向 Agora 下达工作令。Codex 负责理解目标和最终验收，执行者自主完成授权范围内的检索、分析、写作、编码或测试。内部仍会记录权限、来源、产物和用量。",
+        "以自然语言下达工作令。执行者可选 DeepSeek、Kimi 或本机 Codex CLI，Codex 负责最终验收。自动路由会将代码和软件任务优先交给 Codex CLI。省略工具时使用默认工具，省略目录且启用文件工具时使用默认工作区。显式空数组表示不授权。执行者不自动读取个人记忆，仅使用工作令和获准材料，可交付文本或补丁，不能直接运行命令。",
     ),
     "memory_get": (
         MemoryScope,

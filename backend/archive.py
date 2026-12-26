@@ -166,20 +166,21 @@ class Archive:
                 dict(id=i, created=t, tool=tool, state=state, provider=provider)
                 for i, t, tool, state, provider in c.execute(
                     "SELECT id,created,tool,state,provider FROM activity WHERE project=? OR project IS NULL ORDER BY created DESC,rowid DESC LIMIT 25 OFFSET ?",
-                    (project,offset),
+                    (project, offset),
                 )
             ]
 
-    def history(self,project,offset):
-        events=self.activity(project,offset)
+    def history(self, project, offset):
+        events = self.activity(project, offset)
         if not events:
             return events
-        by_id={event["id"]:event for event in events}
-        slots=",".join("?" for _ in by_id)
+        by_id = {event["id"]: event for event in events}
+        slots = ",".join("?" for _ in by_id)
         with self.db() as c:
-            for key,query,title,url in c.execute(
+            for key, query, title, url in c.execute(
                 f"SELECT json_extract(body,'$.request'),json_extract(body,'$.query'),json_extract(body,'$.title'),json_extract(body,'$.url') FROM sources WHERE project=? AND json_extract(body,'$.request') IN ({slots})",
-                (project,*by_id)):
-                by_id[key]["query"]=query
-                by_id[key].setdefault("matches",[]).append(dict(title=title,url=url))
+                (project, *by_id),
+            ):
+                by_id[key]["query"] = query
+                by_id[key].setdefault("matches", []).append(dict(title=title, url=url))
         return events

@@ -9,43 +9,43 @@ from . import mission_views
 from fastapi.staticfiles import StaticFiles
 from .contracts import Project, Task, Settings, Credential
 from .engine import Engine
-from .store import ROOT, Store
+from .store import ROOT, Store, now
+from .instance import BridgeFile, exclusive
 from .service import Service
 from .workspace import clean
 from .default_workspace import ensure as ensure_workspace
 from secrets import token_urlsafe, compare_digest
 from .catalog import TOOLS, Bind, Root, Adoption, Brief, AllowWeb
 
+VERSION = "1.2.1"
+
 
 def create_app(path=None, port=8756):
     engine = Engine(Store(path or ROOT / "data/agora.sqlite"))
     token_path = engine.store.path.parent / f"bridge-{port}.token"
     service = Service(engine)
+    token = token_urlsafe(36)
+    bridge = BridgeFile(token_path, token)
 
     @asynccontextmanager
     async def lifespan(app):
-        temp = token_path.with_suffix(".tmp")
-        temp.write_text(app.state.bridge_token, encoding="ascii")
-        temp.chmod(0o600)
-        temp.replace(token_path)
-        yield
-        if (
-            token_path.is_file()
-            and token_path.read_text("ascii") == app.state.bridge_token
-        ):
-            token_path.unlink()
-        tasks = [
-            j
-            for j in (
-                *engine.jobs.values(),
-                *engine.asides.values(),
-                *service.runtime.jobs.values(),
-            )
-            if not j.done()
-        ]
-        for job in tasks:
-            job.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        # Also protect embedded ASGI instances that did not use run.py.
+        with exclusive(token_path.with_suffix(".lock")):
+            bridge.publish()
+            watcher = asyncio.create_task(bridge.watch(engine))
+            try:
+                yield
+            finally:
+                tasks = [
+                    watcher,
+                    *engine.jobs.values(),
+                    *engine.asides.values(),
+                    *service.runtime.jobs.values(),
+                ]
+                for job in tasks:
+                    job.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                bridge.cleanup()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.engine = engine
@@ -99,7 +99,9 @@ def create_app(path=None, port=8756):
             missions=mission_views.listing(service.runtime),
             status=engine.providers.status(),
             rev=engine.rev,
-            bridge_last=service.last,
+            version=VERSION,
+            bridge_status=bridge.status(),
+            bridge_last=bridge.last,
         )
 
     @app.get("/api/events")
@@ -128,19 +130,29 @@ def create_app(path=None, port=8756):
     async def start(spec: Task):
         return {"id": engine.start(spec)["id"]}
 
+    @app.get("/api/bridge/health")
+    async def bridge_health():
+        # The normal bearer middleware applies. This probe creates no activity.
+        return dict(ready=bridge.status() == "ready")
+
     @app.post("/api/bridge/{name}")
     async def bridge_call(name: str, request: Request):
         if name not in TOOLS:
             raise HTTPException(404, "未找到此工具")
-        return await service.call(name, await request.json())
+        result = await service.call(name, await request.json())
+        bridge.last = now()
+        engine.rev += 1
+        return result
 
     @app.get("/api/diagnostics")
     async def diagnostics():
         return dict(
             tools=list(TOOLS),
             active=len(engine.jobs) + len(service.runtime.jobs) + len(engine.asides),
-            last=service.last,
-            version="1.0-mvp",
+            last=bridge.last,
+            bridge_status=bridge.status(),
+            bridge_repairs=bridge.repairs,
+            version=VERSION,
             service="loopback",
         )
 
@@ -236,7 +248,7 @@ def create_app(path=None, port=8756):
         engine.rev += 1
         return {"ok": True}
 
-    app.state.bridge_token = token_urlsafe(36)
+    app.state.bridge_token = token
     dist = ROOT / "frontend/dist"
     if dist.is_dir():
         app.mount("/", StaticFiles(directory=dist, html=True), name="ui")

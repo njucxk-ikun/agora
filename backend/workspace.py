@@ -309,7 +309,9 @@ def write(root, spec, providers):
         or PureWindowsPath(raw).anchor
         or PureWindowsPath(raw).suffix.lower() not in EXTENSIONS - {".pdf"}
     ):
-        raise ValueError("只能在默认工作区的 scratch、projects 或 outputs 中写入支持的文本文件。")
+        raise ValueError(
+            "只能在默认工作区的 scratch、projects 或 outputs 中写入支持的文本文件。"
+        )
     body = clean(spec.content, providers)
     if not body.strip() or "\0" in body:
         raise ValueError("写入内容为空或格式不合法。")

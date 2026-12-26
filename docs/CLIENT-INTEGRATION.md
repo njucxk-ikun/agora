@@ -2,7 +2,7 @@
 
 ## Codex
 
-Codex 可通过个人级 MCP 配置连接 Agora，并使用 `agora-router` Skill。连接桥会启动本机服务。工具发现与模型主动调用需要分别验证。
+Agora 个人级 MCP 和 `~/.codex/AGENTS.md` 已配置。全局 MCP stdio bridge 指向 `C:/path/to/agora`，自动启动本机 loopback 服务。个人级 Skill 位于 Codex 用户 Skill 目录，项目副本位于 `.agents/skills/agora-router`。需要在新的 Codex CLI 会话中验证个人配置发现。模型是否自动选择工具仍以实际测试为准。
 
 ## ChatGPT Work
 
@@ -10,11 +10,13 @@ Codex 可通过个人级 MCP 配置连接 Agora，并使用 `agora-router` Skill
 
 ## DeepSeek Harness
 
-Agora 通过 DeepSeek API 执行委派，无需安装厂商的桌面客户端。
+本机 `F:\DSH\DeepSeek Harness.exe` 文件版本为 0.2.2.0。当前终端没有 `dsh` CLI 命令。Agora 项目内的 `.agents/skills/agora-router` 可供支持项目级共享 Skill 的客户端尝试加载，但 DSH 对该路径的发现尚未实测。没有修改 DSH 安装文件或用户 profile。
+
+Agora 仍可通过现有 DeepSeek API adapter 委派，不依赖 DSH CLI。这样保留来源 ID、项目范围、审批和调用记录。
 
 ## Kimi Code
 
-Agora 通过 Kimi API 执行委派。接入 CLI 前仍需验证该客户端的权限模式和工具发现方式。
+Kimi Code 未安装。本次没有下载或安装它。Agora 继续通过已存在的 Kimi API adapter 执行有界委派。若以后安装 Kimi Code，先单独核对其权限模式和 Skill/MCP 加载方式，再确定是否增加客户端 adapter。
 
 ## 支持边界
 
