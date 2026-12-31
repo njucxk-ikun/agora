@@ -70,9 +70,10 @@ class Runtime:
         r.update(status=state, error=msg)
         self.record(m, r, state, msg)
 
-    def start(self, s):
+    def start(self, s, *, order=None):
         clean(s.model_dump_json(), self.engine.providers)
-        existing = self.ledger.replay(s)
+        request = order or s
+        existing = self.ledger.replay(request)
         if existing:
             return self.get(s.project, existing)
         self.service.archive.project(s.project)
@@ -171,7 +172,7 @@ class Runtime:
             None,
             "created",
             "已追加复核工作包。" if s.mission_id else "Codex 已下达任务。",
-            request=s,
+            request=request,
         )
         self.items[m["id"]] = m
         for r in runs:
@@ -239,6 +240,12 @@ class Runtime:
         ]
         if not targets:
             raise ValueError("没有可执行此操作的工作包。")
+        if (
+            action == "resume"
+            and len(targets) > 1
+            and any(r["status"] == "needs_input" for r in targets)
+        ):
+            raise ValueError("请指定工作包，逐项答复待补充的问题。")
         if action == "revise" and (not s.feedback or not s.run_id):
             raise ValueError("返工必须指定工作包并给出改动意见。")
         if again or action == "approve":
@@ -268,6 +275,7 @@ class Runtime:
                 r["status"] = "pausing"
             else:
                 r["status"] = "queued"
+                r.pop("stalled", None)
                 if s.feedback:
                     r["feedback"] = s.feedback
                 if action == "revise":
@@ -315,82 +323,64 @@ class Runtime:
         broker.check_permissions(self, m, r)
         return True
 
+    def reject_delivery(self, m, r, reason, tool=None):
+        # A repair is a normal scheduled turn. Persist its restricted scope even
+        # when pausing, restarting, or waiting for a manual retry.
+        repairing = bool(r.get("delivery_repair"))
+        r["delivery_repair"] = reason
+        self.record(m, r, "delivery_rejected", reason, tool=tool)
+        if repairing:
+            self.stop(m, r, "paused", f"交付修正仍未通过，已暂停。{reason}")
+
     async def turn(self, m, r):
-        context_limit = getattr(
-            self.engine.providers, "context_window", lambda provider, model: None
-        )(r["worker"], r["model"])
-        provider_output = getattr(
-            self.engine.providers, "output_limit", lambda provider, model: None
-        )(r["worker"], r["model"])
+        providers = self.engine.providers
+        context_limit = getattr(providers, "context_window", lambda *_: None)(
+            r["worker"], r["model"]
+        )
+        provider_output = getattr(providers, "output_limit", lambda *_: None)(
+            r["worker"], r["model"]
+        )
         payload = broker.payload(self, m, r, context_limit=context_limit)
-        clean(encode(payload), self.engine.providers)
-
-        async def request(candidate, label):
-            cap = budget.begin(
-                m,
-                r,
-                candidate,
-                self.engine.cfg.get("limit"),
-                provider_output=provider_output,
-                context_limit=context_limit,
+        clean(encode(payload), providers)
+        repairing = bool(r.get("delivery_repair"))
+        cap = budget.begin(
+            m,
+            r,
+            payload,
+            self.engine.cfg.get("limit"),
+            provider_output=provider_output,
+            context_limit=context_limit,
+        )
+        n = r["usage"]["calls"]
+        label = "交付恢复" if repairing else "执行"
+        if repairing:
+            self.record(m, r, "delivery_repair", "本轮仅允许修正并提交最终交付。")
+        self.record(
+            m, r, "model_start", f"第 {n} 轮 · {r['model']} · {label}", limit=cap
+        )
+        try:
+            result = await asyncio.wait_for(
+                providers.turn(r["worker"], r["model"], payload, cap),
+                budget.time_left(m, r),
             )
-            n = r["usage"]["calls"]
-            self.record(
-                m, r, "model_start", f"第 {n} 轮 · {r['model']} · {label}", limit=cap
-            )
-            try:
-                result = await asyncio.wait_for(
-                    self.engine.providers.turn(r["worker"], r["model"], candidate, cap),
-                    budget.time_left(m, r),
-                )
-            except BaseException:
-                budget.settle(r, {})
-                self.record(m, r, "unknown", f"第 {n} 轮中断，用量未知。")
-                raise
-            tokens = result.get("tokens") or {}
-            budget.settle(r, tokens if len(tokens) == 2 else {})
-            self.record(
-                m,
-                r,
-                "model_end",
-                f"第 {n} 轮返回。",
-                tokens=tokens if len(tokens) == 2 else "unknown",
-            )
-            return result
-
-        result = await request(payload, "执行")
+        except BaseException:
+            budget.settle(r, {})
+            self.record(m, r, "unknown", f"第 {n} 轮中断，用量未知。")
+            raise
+        tokens = result.get("tokens")
+        fields = ("input_tokens", "output_tokens")
+        if isinstance(tokens, dict) and all(
+            type(tokens.get(key)) is int and tokens[key] >= 0 for key in fields
+        ):
+            tokens = {key: tokens[key] for key in fields}
+        else:
+            tokens = {}
+        budget.settle(r, tokens)
+        self.record(m, r, "model_end", f"第 {n} 轮返回。", tokens=tokens or "unknown")
         if r["status"] == "cancelled":
             return
-        if (
-            result.get("error_kind") in {"truncated", "invalid_delivery"}
-            and len(result.get("tokens") or {}) == 2
-        ):
-            repair = dict(payload)
-            repair["messages"] = list(payload["messages"])
-            repair["messages"][0] = dict(
-                repair["messages"][0],
-                content=(
-                    repair["messages"][0]["content"]
-                    + "\n本轮交付没有完整返回。请依据现有工作令和工具观察，直接提交完整但聚焦的最终报告。"
-                    "不要重新调用检索、文件或其他执行工具，只使用 finish 或 submit 完成交付。"
-                ),
-            )
-            repair["tools"] = [
-                tool
-                for tool in payload["tools"]
-                if tool["function"]["name"] in {"finish", "submit"}
-            ]
-            self.record(
-                m,
-                r,
-                "delivery_repair",
-                "上一轮交付被截断或格式不完整，执行一次仅限最终交付的恢复调用。",
-            )
-            result = await request(repair, "交付恢复")
-            if r["status"] == "cancelled":
-                return
-        if result["error"]:
-            raise ServiceError(result["error"])
+        if not tokens:
+            raise budget.Exhausted("本轮用量未知，已保留预占额度，核对后再继续。")
         if not m.get("soft_budget") and any(
             budget.left(m, r, k) is not None and budget.left(m, r, k) < 0
             for k in ("input_tokens", "output_tokens")
@@ -403,49 +393,50 @@ class Runtime:
             self.record(
                 m, r, "budget_warning", "已超过软预算，任务继续并记录实际用量。"
             )
-        model_result = result
-        actions = model_result["actions"]
+        if result.get("error_kind") in {"truncated", "invalid_delivery"}:
+            reason = (
+                "上轮输出被截断。"
+                if result["error_kind"] == "truncated"
+                else "交付格式无效。"
+            )
+            self.reject_delivery(m, r, reason)
+            return
+        if r["status"] != "running":
+            return
+        if result["error"]:
+            raise ServiceError(result["error"])
+        actions = result["actions"]
+        if repairing and (
+            len(actions) != 1 or actions[0]["name"] not in broker.delivery_tools(r)
+        ):
+            self.reject_delivery(m, r, "修正轮只能提交一次合同允许的交付。")
+            return
         if not actions:
             raise ValueError("模型没有提交工具动作或最终交付。")
-        n = r["usage"]["calls"]
-        clean(encode(actions), self.engine.providers)
+        clean(encode(actions), providers)
+        progressed = False
         for a in actions:
             if not self.checkpoint(m, r):
                 return
             name, args = a["name"], a["args"]
-            if name == "submit":
+            if name in ("submit", "finish"):
+                deliver = broker.submit if name == "submit" else broker.finish
                 try:
-                    broker.submit(self, m, r, args)
-                    return
-                except (ValueError, budget.Exhausted) as exc:
-                    message = dict(state="rejected", message=str(exc))
-                    r["history"].append(dict(tool=name, arguments=args, result=message))
-                    self.record(m, r, "delivery_rejected", str(exc), tool=name)
-                    continue
-            if name == "finish":
-                try:
-                    broker.finish(self, m, r, args)
-                    return
-                except (ValueError, budget.Exhausted) as exc:
-                    message = dict(state="rejected", message=str(exc))
-                    r["history"].append(dict(tool=name, arguments=args, result=message))
-                    self.record(m, r, "delivery_rejected", str(exc), tool=name)
-                    continue
+                    deliver(self, m, r, args)
+                except broker.DeliveryError as exc:
+                    self.reject_delivery(m, r, str(exc), name)
+                return
             if name == "ask":
                 self.stop(m, r, "needs_input", broker.parse(name, args).question)
                 return
-            if len(model_result.get("tokens") or {}) != 2:
-                raise budget.Exhausted("本轮用量未知，已保留预占额度，核对后再继续。")
-            signature = encode({"tool": name, "arguments": args})
             repeats = sum(
-                encode({"tool": item.get("tool"), "arguments": item.get("arguments")})
-                == signature
+                item.get("tool") == name and item.get("arguments") == args
                 for item in r["history"][-12:]
             )
             if repeats >= 2:
                 blocked = {
                     "blocked": "相同工具和参数已执行两次，已停止重复动作。",
-                    "suggestion": "请改变方法，或直接用 finish 提交当前可支持的结论和缺口。",
+                    "suggestion": "请改变方法，或按合同提交当前可支持的结论和缺口。",
                 }
                 r["history"].append(dict(tool=name, arguments=args, result=blocked))
                 self.record(
@@ -473,8 +464,20 @@ class Runtime:
                 continue
             if r["status"] == "cancelled":
                 return
+            progressed = True
             r["history"].append(dict(tool=name, arguments=args, result=result))
             self.record(m, r, "observation", f"第 {n} 轮已取得工具结果。", tool=name)
+
+        # Give the worker one round to follow a correction hint, without
+        # imposing an arbitrary call limit on productive tasks.
+        if progressed:
+            r.pop("stalled", None)
+        elif r.get("stalled"):
+            self.stop(
+                m, r, "paused", "连续两轮仅有重复或被拒绝的工具动作，请核对后继续。"
+            )
+        else:
+            r["stalled"] = True
 
     async def run(self, m, r):
         try:

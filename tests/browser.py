@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import tempfile
 import subprocess
@@ -61,6 +62,24 @@ with tempfile.TemporaryDirectory() as d:
     app.state.engine.providers.call = offline
 
     async def mission_turn(provider, model, payload, limit):
+        feedback = json.loads(payload["messages"][1]["content"])["contract"]["feedback"]
+        if feedback == "请补充年份":
+            return dict(
+                tokens=dict(input_tokens=100, output_tokens=10),
+                error="",
+                actions=[dict(name="ask", args=dict(question="请指定年份"))],
+            )
+        if feedback == "2024":
+            return dict(
+                tokens=dict(input_tokens=100, output_tokens=20),
+                error="",
+                actions=[
+                    dict(
+                        name="finish",
+                        args=dict(content="已按要求补充 2024 年数据说明。"),
+                    )
+                ],
+            )
         return {
             "tokens": {"input_tokens": 110, "output_tokens": 70},
             "error": "",

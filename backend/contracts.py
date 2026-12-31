@@ -1,5 +1,11 @@
-from typing import Literal
-from pydantic import BaseModel, Field, ConfigDict, model_validator
+from typing import Annotated, Literal
+from pydantic import BaseModel, Field, ConfigDict, StringConstraints, model_validator
+
+
+# File content must survive both worker and MCP validation byte for byte.
+FileContent = Annotated[
+    str, StringConstraints(strip_whitespace=False, min_length=1, max_length=200000)
+]
 
 
 class Strict(BaseModel):

@@ -26,6 +26,7 @@ from backend.local import (
     MCP_STARTUP_TIMEOUT,
     MCP_TOOL_TIMEOUT,
     SERVICE_START_TIMEOUT,
+    probe,
     service_environment,
 )
 from backend.store import ROOT
@@ -326,6 +327,7 @@ def test_cold_stdio_service_survives_client_exit(tmp_path):
             return json.loads(result.content[0].text)
 
     data_dir = root / "data"
+    token_file = data_dir / f"bridge-{port}.token"
     try:
         result = asyncio.run(run_client())
         assert len(result["projects"]) == 1
@@ -340,18 +342,12 @@ def test_cold_stdio_service_survives_client_exit(tmp_path):
         stop_request = data_dir / f"stop-{port}.request"
         if data_dir.is_dir():
             stop_request.touch()
+            # Uvicorn closes its listener before lifespan shutdown removes the token.
             deadline = time.monotonic() + 8
-            while time.monotonic() < deadline:
-                try:
-                    httpx.get(
-                        f"http://127.0.0.1:{port}/api/diagnostics",
-                        timeout=0.25,
-                        trust_env=False,
-                    )
-                except httpx.HTTPError:
-                    break
+            while token_file.exists() and time.monotonic() < deadline:
                 time.sleep(0.1)
-    assert not (data_dir / f"bridge-{port}.token").exists()
+    assert not token_file.exists(), "Bridge token still present after shutdown timeout"
+    assert probe(port) == "offline"
 
 
 def test_concurrent_cold_launch_has_one_owner(tmp_path):

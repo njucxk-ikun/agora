@@ -29,7 +29,7 @@ class Ledger:
                 items[mid]["runs"].append(json.loads(body))
         return items
 
-    def replay(self, spec):
+    def replay(self, spec, *, legacy_spec=None):
         if not spec.request_id:
             return
         with self.db() as c:
@@ -38,7 +38,9 @@ class Ledger:
                 (spec.project, spec.request_id),
             ).fetchone()
         if row:
-            if row[1] != self.digest(spec):
+            if row[1] != self.digest(spec) and (
+                legacy_spec is None or row[1] != self.digest(legacy_spec(row[0]))
+            ):
                 raise ValueError("请求编号已用于其他操作。")
             return row[0]
 
