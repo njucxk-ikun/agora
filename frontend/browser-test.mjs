@@ -172,10 +172,32 @@ try {
   assert.notEqual(answerId, revisionId);
   await page
     .locator(".packageBody")
+    .getByText("请指定地区", { exact: true })
+    .waitFor();
+  await page.getByLabel("答复工作包").fill("西部");
+  const regionId = await control(button("发送答复并继续"), "resume", "西部");
+  assert.notEqual(regionId, answerId);
+  await page
+    .locator(".packageBody")
     .getByText(/补充 2024 年数据说明/)
     .first()
     .waitFor();
   await review.waitFor();
+  await page.reload();
+  await page.getByText("补充问答 · 2 轮").click();
+  const history = page.locator(".packageAnswers");
+  for (const label of ["请指定年份", "2024", "请指定地区", "西部"]) {
+    await history.getByText(new RegExp(label)).waitFor();
+  }
+  await page
+    .locator(".artifactLink")
+    .getByText(/历史版本/)
+    .waitFor();
+  await page.locator(".missionList").getByText("部分取消示例").click();
+  await page.getByText(/已有工作包取消/).waitFor();
+  assert.equal(await button("要求返工").count(), 0);
+  assert.equal(await review.count(), 0);
+  await page.locator(".artifactLink").waitFor();
   await page
     .locator(".djob")
     .filter({ hasText: "复核访谈中的混淆变量" })
@@ -224,7 +246,7 @@ try {
   await button("关闭").click();
   assert.deepEqual(errors, []);
   console.log(
-    "PASS browser: 9 viewport sizes, keyboard scrolling, report, controller handoff, revision, package answer, artifact, approval, demo, history and mobile.",
+    "PASS browser: 9 viewport sizes, keyboard scrolling, report, controller handoff, revision, two answers after reload, partial cancellation, artifact history, approval, demo, history and mobile.",
   );
 } finally {
   await browser.close();

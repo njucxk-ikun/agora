@@ -38,6 +38,76 @@ def _safe_provider_tag(value):
     return re.sub(r"[^A-Za-z0-9_.-]", "_", value)[:80]
 
 
+def _codex_failure(stderr, returncode, *, missing_output=False):
+    """Classify CLI failures without retaining stderr, prompts, URLs, or credentials."""
+    if isinstance(stderr, bytes):
+        message = stderr.decode("utf-8", errors="replace")
+    else:
+        message = str(stderr or "")
+    message = message[-8192:].casefold()
+    categories = (
+        (
+            (
+                "unknown argument",
+                "unexpected argument",
+                "does not support",
+                "unsupported",
+            ),
+            "CLI 参数或版本不兼容",
+        ),
+        (
+            (
+                "unauthorized",
+                "authentication",
+                "invalid api key",
+                "not logged in",
+                "sign in",
+                "http 401",
+                "status 401",
+            ),
+            "认证或登录状态",
+        ),
+        (
+            (
+                "http 402",
+                "http 429",
+                "status 402",
+                "status 429",
+                "rate limit",
+                "quota",
+                "insufficient balance",
+            ),
+            "服务商额度或请求限制",
+        ),
+        (
+            (
+                "connection refused",
+                "network error",
+                "timed out",
+                "timeout",
+                "tls",
+                "dns",
+                "failed to connect",
+            ),
+            "网络连接",
+        ),
+        (
+            ("context length", "maximum context", "prompt too long", "too many tokens"),
+            "请求超出模型上下文限制",
+        ),
+    )
+    category = next(
+        (label for needles, label in categories if any(n in message for n in needles)),
+        "未分类 CLI 或 provider 错误",
+    )
+    if missing_output and not message and not returncode:
+        category = "CLI 未生成结果文件"
+    return (
+        f"Codex CLI 执行失败（退出码 {returncode}，类别：{category}）。"
+        "原始错误内容未保存，避免记录认证或请求信息。"
+    )
+
+
 def _provider_failure(response):
     """Keep useful HTTP diagnostics without persisting raw provider responses."""
     payload = {}
@@ -499,13 +569,13 @@ async def codex(prompt, timeout=240):
             cwd=wd,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
             env=env,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
         try:
             communication = proc.communicate(prompt.encode("utf-8"))
-            raw, _ = (
+            raw, stderr = (
                 await asyncio.wait_for(communication, timeout=timeout)
                 if timeout is not None
                 else await communication
@@ -531,7 +601,11 @@ async def codex(prompt, timeout=240):
         file = Path(wd) / "result.md"
         if proc.returncode or not file.is_file():
             raise ServiceError(
-                "Codex 无法返回结果，请检查 CLI 登录、提供方网络及额度。"
+                _codex_failure(
+                    stderr,
+                    proc.returncode,
+                    missing_output=not file.is_file(),
+                )
             )
         result = file.read_text(encoding="utf-8-sig").strip()
         if not result:

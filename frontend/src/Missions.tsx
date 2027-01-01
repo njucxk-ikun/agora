@@ -31,6 +31,8 @@ type Package = {
   };
   deliverables: string[];
   source_ids: string[];
+  clarifications?: { question: string; answer: string }[];
+  current?: string[];
   artifacts: {
     id: string;
     name: string;
@@ -295,6 +297,7 @@ export function MissionPanel({
     }
   }
   const current = visible.find((x) => x.mission_id === selected);
+  const hasCancellation = info?.packages.some((p) => p.status === "cancelled");
   if (!visible.length) return null;
   return (
     <section className="missionSection">
@@ -401,6 +404,11 @@ export function MissionPanel({
             {info.verdict && (
               <p className="verdict">验收记录 · {info.verdict}</p>
             )}
+            {hasCancellation && (
+              <p className="missionError" role="status">
+                已有工作包取消，不能整体验收或返工。已有产物仍可下载，后续修改请新建任务。
+              </p>
+            )}
             <div className="missionPackages">
               {info.packages.map((pkg) => (
                 <details
@@ -426,6 +434,26 @@ export function MissionPanel({
                   <div className="packageBody">
                     <p className="missionPackageGoal">{pkg.goal}</p>
                     {pkg.error && <p className="missionError">{pkg.error}</p>}
+                    {!!pkg.clarifications?.length && (
+                      <details className="packageAnswers">
+                        <summary>
+                          补充问答 · {pkg.clarifications.length} 轮{" "}
+                          <ChevronDown />
+                        </summary>
+                        <div>
+                          {pkg.clarifications.map((entry, i) => (
+                            <div key={i}>
+                              <p>
+                                <b>第 {i + 1} 问</b> · {entry.question}
+                              </p>
+                              <p>
+                                <b>答复</b> · {entry.answer}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      </details>
+                    )}
                     {pkg.report && (
                       <>
                         <p>
@@ -480,12 +508,16 @@ export function MissionPanel({
                       >
                         <ArrowDownToLine />
                         {a.name} · {fmt(a.bytes)} bytes
+                        {pkg.current && !pkg.current.includes(a.id) && (
+                          <small>历史版本 · {date(a.created)}</small>
+                        )}
                       </a>
                     ))}
                     {info.status !== "accepted" &&
-                      ["needs_input", "completed"].includes(pkg.status) && (
+                      (pkg.status === "needs_input" ||
+                        (pkg.status === "completed" && !hasCancellation)) && (
                         <PackageFeedback
-                          key={pkg.status}
+                          key={pkg.status + (pkg.clarifications?.length ?? 0)}
                           pkg={pkg}
                           busy={busy}
                           send={control}

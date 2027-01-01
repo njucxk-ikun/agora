@@ -1031,9 +1031,10 @@ def test_history_window_tracks_provider_context_capacity_instead_of_fixed_bytes(
         "runs": [run],
         "review_web": 0,
     }
-    full = json.loads(
-        payload(None, mission, run, context_limit=1_000_000)["messages"][1]["content"]
-    )
+    full_payload = payload(None, mission, run, context_limit=1_000_000)
+    full = json.loads(full_payload["messages"][1]["content"])
+    assert "逐步收敛" in full_payload["messages"][0]["content"]
+    assert "不设固定检索轮数" in full_payload["messages"][0]["content"]
     assert len(full["observations"][0]["result"]["text"]) == 50000
     clipped = json.loads(
         payload(None, mission, run, context_limit=12_000)["messages"][1]["content"]

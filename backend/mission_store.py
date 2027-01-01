@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import os
+import re
 from .store import now, uid
 from .workspace import check_node, verify_opened
 
@@ -116,10 +118,50 @@ class Ledger:
                 raise ValueError("产物目录异常。")
         return folder / (aid + "." + name.rsplit(".", 1)[-1])
 
+    def plan_delivery(self, m, r):
+        # Journal only generated IDs, never file contents or absolute paths.
+        plan = {name: uid() for name in r["deliverables"]}
+        if len(set(plan.values())) != len(plan):
+            raise ValueError("产物编号重复。")
+        for name, aid in plan.items():
+            path = self.path(m, r, aid, name, create=True)
+            if os.path.lexists(path):
+                raise ValueError("产物编号已存在。")
+        return plan
+
+    def discard_pending(self, m, r):
+        # Roll back precisely this attempt, including a partially written file.
+        # A failed cleanup stays journalled for the next startup or manual retry.
+        protected = {a["id"] for a in r["artifacts"]}
+        for name, aid in r.get("pending_delivery", {}).items():
+            if (
+                aid in protected
+                or not re.fullmatch(r"[a-f0-9]{16}", aid)
+                or name not in r["deliverables"]
+                or not re.fullmatch(r"[a-z]+", name.rsplit(".", 1)[-1])
+            ):
+                raise ValueError("产物清理清单异常。")
+            try:
+                path = self.path(m, r, aid, name)
+                check_node(path)
+                path.unlink()
+            except FileNotFoundError:
+                pass
+        r.pop("pending_delivery", None)
+
     def write(self, m, r, name, data):
-        aid = uid()
-        with self.path(m, r, aid, name, True).open("xb") as file:
+        aid = r["pending_delivery"][name]
+        path = self.path(m, r, aid, name)
+        try:
+            file = path.open("xb")
+        except FileExistsError:
+            # Never remove a file we failed to create exclusively.
+            del r["pending_delivery"][name]
+            raise
+        with file:
             file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
         return dict(
             id=aid,
             name=name,

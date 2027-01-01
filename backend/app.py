@@ -17,7 +17,7 @@ from .default_workspace import ensure as ensure_workspace
 from secrets import token_urlsafe, compare_digest
 from .catalog import TOOLS, Bind, Root, Adoption, Brief, AllowWeb
 
-VERSION = "1.2.1"
+VERSION = "1.3.0"
 
 
 def create_app(path=None, port=8756):

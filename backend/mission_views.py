@@ -82,6 +82,7 @@ def detail(rt, m, limit=6, before=None, full=False):
                 )
             }
         )
+        run["clarifications"] = r.get("clarifications", [])
         if full:
             run.update(goal=r["goal"], report=r["report"])
     if full:

@@ -48,7 +48,25 @@ class Runtime:
         self.jobs = {}
         for m in self.items.values():
             for r in m["runs"]:
-                if r["status"] in ACTIVE:
+                if r.get("pending_delivery"):
+                    budget.settle(r, {})
+                    try:
+                        self.ledger.discard_pending(m, r)
+                    except (OSError, ValueError):
+                        state, message = (
+                            "failed",
+                            "交付未登记，部分文件待清理。请检查目录。",
+                        )
+                    else:
+                        state, message = (
+                            "paused",
+                            "交付中断，本批已回滚。请核对费用后继续。",
+                        )
+                    if r["status"] in TERMINAL:
+                        self.record(m, r, "delivery_recovery", message)
+                    else:
+                        self.stop(m, r, state, message)
+                elif r["status"] in ACTIVE:
                     budget.settle(r, {})
                     self.stop(m, r, "paused", "服务中断，可能已计费。请核对后继续。")
 
@@ -160,6 +178,7 @@ class Runtime:
                 current=[],
                 report=None,
                 feedback="",
+                clarifications=[],
                 error="",
                 deadline=None,
                 **scope,
@@ -212,6 +231,10 @@ class Runtime:
         if m["accepted"]:
             raise ValueError("任务已验收。")
         action = s.action
+        if action == "revise" and any(r["status"] == "cancelled" for r in m["runs"]):
+            raise ValueError(
+                "已有工作包取消，无法整体验收或返工。请保留已有产物并新建任务。"
+            )
         if action == "accept":
             if m["status"] != "review" or not s.feedback or s.run_id:
                 raise ValueError("全部提交后，请填写整项验收结论。")
@@ -250,6 +273,13 @@ class Runtime:
             raise ValueError("返工必须指定工作包并给出改动意见。")
         if again or action == "approve":
             for r in targets:
+                if r.get("pending_delivery"):
+                    try:
+                        self.ledger.discard_pending(m, r)
+                    except (OSError, ValueError):
+                        raise ValueError(
+                            "交付文件尚未清理，请检查目录后再继续。"
+                        ) from None
                 if r["id"] in self.jobs:
                     raise ValueError("工作包还在收尾。")
                 if r["status"] == "needs_input" and not s.feedback:
@@ -274,6 +304,10 @@ class Runtime:
             elif action == "pause":
                 r["status"] = "pausing"
             else:
+                if action == "resume" and r["status"] == "needs_input":
+                    r.setdefault("clarifications", []).append(
+                        dict(question=r["error"], answer=s.feedback)
+                    )
                 r["status"] = "queued"
                 r.pop("stalled", None)
                 if s.feedback:

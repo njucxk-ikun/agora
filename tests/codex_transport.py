@@ -1,12 +1,15 @@
 """Codex app-server diagnostic, local JSON-RPC only. Never starts a model turn."""
 
 import json
+import os
+import time
 import subprocess
 import tempfile
 import threading
 import queue
 from pathlib import Path
 from agora_codex import flags
+from backend.catalog import TOOLS
 from backend.providers import codex_cmd
 from .test_bridge import fixture
 
@@ -15,24 +18,16 @@ def run():
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         with fixture(root) as (port, pid, engine):
-            args = (
-                codex_cmd()
-                + flags(port, root)
-                + [
-                    "-c",
-                    "mcp_servers.node_repl.enabled=false",
-                    "-c",
-                    "mcp_servers.cua_repl.enabled=false",
-                    "app-server",
-                    "--stdio",
-                ]
-            )
+            home = root / "codex-home"
+            home.mkdir()
+            args = codex_cmd() + flags(port, root) + ["app-server", "--stdio"]
             proc = subprocess.Popen(
                 args,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 cwd=root,
+                env=dict(os.environ, CODEX_HOME=str(home)),
             )
             responses = queue.Queue()
 
@@ -91,6 +86,12 @@ def run():
                 print(
                     "inventory", [(d["name"], len(d["tools"])) for d in listing["data"]]
                 )
+                registered = next(
+                    item["tools"] for item in listing["data"] if item["name"] == "agora"
+                )
+                assert set(registered) == set(TOOLS), (
+                    "MCP inventory differs from the catalog"
+                )
                 for i, (name, params) in enumerate(
                     [("project_list", {}), ("context_get", {"project": pid})], 4
                 ):
@@ -109,6 +110,7 @@ def run():
                         "error",
                         res.get("isError"),
                     )
+                    assert not res.get("isError") and pid in json.dumps(res), name
                 print(
                     "observed",
                     [(a["tool"], a["state"]) for a in engine.archive.activity(pid)],
@@ -119,6 +121,18 @@ def run():
                     proc.wait(timeout=8)
                 except subprocess.TimeoutExpired:
                     proc.terminate()
+                    proc.wait(timeout=8)
+                # On Windows CLI helpers may briefly retain the home directory
+                # after the app-server exits. Wait for its handle before cleanup.
+                if os.name == "nt":
+                    for _ in range(100):
+                        try:
+                            home.rename(root / "closed-home")
+                            break
+                        except PermissionError:
+                            time.sleep(0.1)
+                    else:
+                        raise RuntimeError("Codex diagnostic home still in use")
 
 
 if __name__ == "__main__":

@@ -176,8 +176,15 @@
 .missionError {
   color: #9e4139;
 }
+.packageAnswers > div {
+  max-height: 20em;
+  overflow: auto;
+  white-space: pre-wrap;
+}
 .artifactLink {
   display: flex;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: 7px;
   width: max-content;

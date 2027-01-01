@@ -3,7 +3,13 @@ import json
 from pathlib import Path
 
 from backend.mission_contracts import Package
-from backend.providers import Providers, codex_action_schema, codex_turn
+from backend.providers import (
+    Providers,
+    ServiceError,
+    _codex_failure,
+    codex_action_schema,
+    codex_turn,
+)
 from backend.work_order import WorkOrder
 
 
@@ -129,6 +135,45 @@ def test_codex_cli_keeps_json_usage_without_incompatible_output_schema(monkeypat
     assert "--json" in captured["args"]
     assert "--output-schema" not in captured["args"]
     assert result[2] == {"input": 12, "output": 4}
+
+
+def test_codex_failure_reports_safe_category_without_raw_stderr():
+    message = _codex_failure(
+        b"HTTP 401 invalid api key dummy-secret-prompt-sensitive-data", 1
+    )
+
+    assert "认证或登录状态" in message
+    assert "dummy-secret" not in message
+    assert "prompt-sensitive-data" not in message
+    assert "原始错误内容未保存" in message
+
+
+def test_codex_cli_failure_surfaces_safe_exit_diagnostic(monkeypatch):
+    import backend.providers as providers
+
+    class FakeProcess:
+        returncode = 2
+
+        async def communicate(self, prompt):
+            return b"", b"unsupported option --output-schema; token=dummy-private"
+
+    async def fake_create_subprocess_exec(*args, **kwargs):
+        assert kwargs["stderr"] is asyncio.subprocess.PIPE
+        return FakeProcess()
+
+    monkeypatch.setattr(providers, "codex_cmd", lambda: ["codex"])
+    monkeypatch.setattr(providers, "codex_info", lambda: ("gateway.example", []))
+    monkeypatch.setattr(
+        providers.asyncio, "create_subprocess_exec", fake_create_subprocess_exec
+    )
+
+    try:
+        asyncio.run(providers.codex("Prompt"))
+    except ServiceError as exc:
+        assert "CLI 参数或版本不兼容" in str(exc)
+        assert "dummy-private" not in str(exc)
+    else:
+        raise AssertionError("A failed CLI call must raise a service error.")
 
 
 def test_codex_is_a_valid_multistep_worker_contract():

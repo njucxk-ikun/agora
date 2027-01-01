@@ -47,6 +47,10 @@ Codex 是用户前台，负责目标、范围、来源核验和最终交付。�
 
 答复待补充问题时，通过 `mission_control` 传入 `action="resume"`、对应 `run_id` 和非空 `feedback`。返工使用 `action="revise"` 和工作包编号。继续、重试、返工都需要明确同意费用、传入新的操作编号并设置 `acknowledge_extra_cost=true`。Dashboard 支持逐包答复和返工，复制验收请求后须回到 Codex 核验。网页不能执行 `accept`。
 
+v1.3.0 的 `mission_status.packages[].clarifications` 依次列出本包的 `question` 和 `answer`。`feedback` 保持为最近一次反馈。相同请求编号和相同操作重放不会重复追加问答。老快照缺少此字段时按空列表处理。回答会传给该工作包的执行者。
+
+任何一个包已取消时，其他包可完成已有工作，但已完成包不能再 `revise`，整项不能 `accept`。用 `mission_result` 按产物 ID 读取历史版本。仅 `current` 中的 ID 代表本次交付。文件保存或登记出错后先检查状态和用量，不自动重发工作令。
+
 Codex CLI worker 使用本机已安装和认证的 Codex CLI。每轮通过 JSON Schema 选择授权的 Agora action。临时工作目录为只读，CLI 内部的 shell、网页搜索和 MCP server 均关闭。它使用本机 Codex 配置中的模型线路，可能走自定义网关并单独计费。
 
 `mission_start` 的稳定 `request_id` 用于避免重复创建。`root_ids` 与 `source_ids` 必须来自明确项目上下文。`allowed_tools` 限定 worker 可执行的目录、来源和联网操作。工作包数量、模型轮数、token、任务时长和产物大小没有默认的小额度限制。用户可以在合同中显式设置预算，provider 与账户原生限制继续生效。

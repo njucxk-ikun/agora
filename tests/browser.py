@@ -71,6 +71,18 @@ with tempfile.TemporaryDirectory() as d:
             )
         if feedback == "2024":
             return dict(
+                tokens=dict(input_tokens=100, output_tokens=10),
+                error="",
+                actions=[dict(name="ask", args=dict(question="请指定地区"))],
+            )
+        if feedback == "西部":
+            assert json.loads(payload["messages"][1]["content"])["contract"][
+                "clarifications"
+            ] == [
+                dict(question="请指定年份", answer="2024"),
+                dict(question="请指定地区", answer="西部"),
+            ]
+            return dict(
                 tokens=dict(input_tokens=100, output_tokens=20),
                 error="",
                 actions=[
@@ -114,6 +126,28 @@ with tempfile.TemporaryDirectory() as d:
     app.state.engine.providers.turn = mission_turn
 
     async def seed_mission():
+        service = app.state.service
+        partial = await service.call(
+            "mission_start",
+            dict(
+                project=project,
+                request_id="partial-cancel",
+                goal="部分取消示例",
+                acceptance=["identify alternative cause"],
+                confirm=True,
+                packages=[
+                    dict(worker="deepseek", goal=goal) for goal in ("分析", "复核")
+                ],
+            ),
+        )
+        key = dict(project=project, mission_id=partial["mission_id"])
+        await service.call(
+            "mission_control",
+            dict(key, action="approve", run_id=partial["packages"][0]["run_id"]),
+        )
+        await asyncio.gather(*service.runtime.jobs.values())
+        await service.call("mission_control", dict(key, action="cancel"))
+        await asyncio.sleep(0.01)
         await app.state.service.call(
             "mission_start",
             {
