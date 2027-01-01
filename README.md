@@ -24,7 +24,7 @@ Agora v1 是面向个人 Windows 用户的本机执行后台和长期记忆层�
 5. 提问题时，Codex 先判断直接回答是否足够。文件任务只读取选择片段。联网可先使用免费 Crossref。Kimi Search/Fetch 默认禁用。
 6. 复杂工作使用自然语言 `work_order`。旧的 `mission_start` 和 `agent_dispatch` 继续兼容。Codex 检查来源、验收和产物后，在当前对话交付。
 
-Agora 不给新任务预设模型轮数、输入输出 token、执行时长或产物大小额度。用户可在任务合同里设置预算。provider 的模型能力、账户限额和付费网页项目许可仍然生效。Kimi Search/Fetch 是单独的项目级付费额度，默认由用户设置，按请求尝试扣减并保存在本机数据库。DeepSeek 可作为模型执行者，公开网页搜索和抓取由获准的 Kimi 工具提供。
+Agora 不给新任务预设模型轮数、输入输出 token、执行时长或产物大小额度。单报告工作令用 `work_order`，需要显式预算或多个文件时用 `mission_start` 的 `budget` 和 `deliverables`。provider 的模型能力、账户限额和付费网页项目许可仍然生效。Kimi Search/Fetch 是单独的项目级付费额度，默认由用户设置，按请求尝试扣减并保存在本机数据库。DeepSeek 可作为模型执行者，公开网页搜索和抓取由获准的 Kimi 工具提供。
 
 `data/agora.sqlite`、密钥和 `.codex/config.toml` 均在 Git 忽略范围。密钥沿用已有的 `key` 文件与进程环境变量。数据库默认明文且依赖本机 Windows 账户保护，定期手动备份整个 data 目录前请停止 Agora。
 

@@ -103,6 +103,116 @@ const glyph = (status: string) =>
 function requestId() {
   return "task-" + crypto.randomUUID().toLowerCase();
 }
+
+type ControlAction =
+  "pause" | "cancel" | "approve" | "resume" | "retry" | "revise";
+
+function ReviewRequest({ mission }: { mission: Mission }) {
+  const [state, setState] = useState<"ready" | "copied" | "manual">("ready");
+  const request = `请用 Agora 核验项目 ${mission.project} 的任务 ${mission.mission_id}（工作包 ${mission.packages.map((p) => p.run_id).join("、")}）。请逐项检查验收条件、关键来源和交付文件，全部通过后再记录验收结论。`;
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(request);
+      setState("copied");
+    } catch {
+      setState("manual");
+    }
+  }
+  return (
+    <>
+      <button className="plain" onClick={() => void copy()}>
+        复制验收请求
+      </button>
+      {state === "copied" && (
+        <small role="status">已复制，请粘贴到 Codex 对话中验收。</small>
+      )}
+      {state === "manual" && (
+        <label className="missionCopy">
+          请手动复制到 Codex 对话中验收
+          <textarea
+            readOnly
+            rows={4}
+            value={request}
+            onFocus={(e) => e.target.select()}
+          />
+        </label>
+      )}
+    </>
+  );
+}
+
+function PackageFeedback({
+  pkg,
+  busy,
+  send,
+}: {
+  pkg: Package;
+  busy: boolean;
+  send: (
+    action: ControlAction,
+    runId: string,
+    feedback: string,
+  ) => Promise<boolean>;
+}) {
+  const answer = pkg.status === "needs_input";
+  const [editing, edit] = useState(false);
+  const [draft, write] = useState("");
+  if (!answer && !editing) {
+    return (
+      <button className="plain" disabled={busy} onClick={() => edit(true)}>
+        要求返工
+      </button>
+    );
+  }
+  return (
+    <form
+      className="missionFeedback"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        if (
+          draft.trim() &&
+          (await send(answer ? "resume" : "revise", pkg.run_id, draft.trim()))
+        ) {
+          edit(false);
+          write("");
+        }
+      }}
+    >
+      <label htmlFor={"feedback-" + pkg.run_id}>
+        {answer ? "答复工作包" : "返工要求"}
+      </label>
+      <textarea
+        id={"feedback-" + pkg.run_id}
+        value={draft}
+        rows={3}
+        required
+        maxLength={1500}
+        disabled={busy}
+        onChange={(e) => write(e.target.value)}
+        placeholder={
+          answer
+            ? "回答上方问题，帮助执行者继续工作"
+            : "请说明需要补充或修改的内容"
+        }
+      />
+      <div className="row">
+        <button
+          className="plain"
+          disabled={busy || !draft.trim()}
+          type="submit"
+        >
+          {answer ? "发送答复并继续" : "提交返工要求"}
+        </button>
+        {!answer && (
+          <button disabled={busy} type="button" onClick={() => edit(false)}>
+            收起
+          </button>
+        )}
+      </div>
+    </form>
+  );
+}
+
 export function MissionPanel({
   project,
   items,
@@ -152,21 +262,17 @@ export function MissionPanel({
       clearInterval(interval);
     };
   }, [project, selected, rev]);
-  async function control(action: string, run_id?: string, feedback?: string) {
-    if (busy) return;
+  async function control(
+    action: ControlAction,
+    run_id?: string,
+    feedback?: string,
+  ) {
+    if (busy) return false;
     let request_id: string | undefined;
-    let note = feedback;
     if (["resume", "retry", "revise"].includes(action)) {
-      if (!window.confirm("继续可能产生额外模型或联网费用。确认继续？")) return;
+      if (!window.confirm("继续可能产生额外模型或联网费用。确认继续？"))
+        return false;
       request_id = requestId();
-    }
-    if (action === "accept" && !note) {
-      note = window.prompt("请写一句验收结论") || undefined;
-      if (!note) return;
-    }
-    if (action === "revise" && !note) {
-      note = window.prompt("请给执行者明确返工要求") || undefined;
-      if (!note) return;
     }
     lock(true);
     try {
@@ -175,13 +281,15 @@ export function MissionPanel({
         mission_id: selected,
         action,
         run_id,
-        feedback: note,
+        feedback,
         request_id,
         acknowledge_extra_cost: !!request_id,
       });
       await refresh();
+      return true;
     } catch (e) {
       fail((e as Error).message);
+      return false;
     } finally {
       lock(false);
     }
@@ -231,7 +339,9 @@ export function MissionPanel({
                   <Pause />
                 </button>
               )}
-              {!["accepted", "cancelled"].includes(info.status) && (
+              {info.packages.some(
+                (p) => !["completed", "cancelled"].includes(p.status),
+              ) && (
                 <button
                   title="取消"
                   disabled={busy}
@@ -249,7 +359,7 @@ export function MissionPanel({
                   批准发送
                 </button>
               )}
-              {["paused", "needs_input", "failed"].includes(info.status) && (
+              {["paused", "failed"].includes(info.status) && (
                 <button
                   className="plain"
                   disabled={busy}
@@ -261,13 +371,7 @@ export function MissionPanel({
                 </button>
               )}
               {info.status === "review" && (
-                <button
-                  className="plain"
-                  disabled={busy}
-                  onClick={() => void control("accept")}
-                >
-                  Codex 验收
-                </button>
+                <ReviewRequest key={info.mission_id} mission={info} />
               )}
             </div>
             <div
@@ -279,11 +383,21 @@ export function MissionPanel({
               {info.goal}
             </div>
             <small>
-              模型轮次 {budgetAmount(info.usage.calls, info.budget.calls)} · 输出{" "}
-              {budgetAmount(info.usage.output_tokens, info.budget.output_tokens)}{" "}
-              tokens · 付费检索 {budgetAmount(info.usage.web, info.budget.web)} · 来源{" "}
-              {info.sources} · 产物 {info.artifacts}
+              模型轮次 {budgetAmount(info.usage.calls, info.budget.calls)} ·{" "}
+              {info.usage.unknown ? "输出（含预占）" : "输出"}{" "}
+              {budgetAmount(
+                info.usage.output_tokens,
+                info.budget.output_tokens,
+              )}{" "}
+              tokens · 付费检索 {budgetAmount(info.usage.web, info.budget.web)}{" "}
+              · 来源 {info.sources} · 产物 {info.artifacts}
             </small>
+            {info.usage.unknown > 0 && (
+              <p className="missionError" role="status">
+                {info.usage.unknown}{" "}
+                次调用用量未知，预占额度仍保留。继续前请核对服务商账单。
+              </p>
+            )}
             {info.verdict && (
               <p className="verdict">验收记录 · {info.verdict}</p>
             )}
@@ -305,7 +419,7 @@ export function MissionPanel({
                     <span>{statuses[pkg.status] || pkg.status}</span>
                     <small>
                       {fmt(pkg.usage.calls)} 轮 · {fmt(pkg.usage.output_tokens)}{" "}
-                      输出
+                      {pkg.usage.unknown ? "输出（含预占）" : "输出"}
                     </small>
                     <ChevronDown />
                   </summary>
@@ -368,14 +482,15 @@ export function MissionPanel({
                         {a.name} · {fmt(a.bytes)} bytes
                       </a>
                     ))}
-                    {pkg.status === "completed" && (
-                      <button
-                        className="plain"
-                        onClick={() => void control("revise", pkg.run_id)}
-                      >
-                        要求返工
-                      </button>
-                    )}
+                    {info.status !== "accepted" &&
+                      ["needs_input", "completed"].includes(pkg.status) && (
+                        <PackageFeedback
+                          key={pkg.status}
+                          pkg={pkg}
+                          busy={busy}
+                          send={control}
+                        />
+                      )}
                   </div>
                 </details>
               ))}

@@ -106,6 +106,76 @@ try {
     ),
   );
   await page.setViewportSize({ width: 1280, height: 800 });
+  // Keep the user's clipboard untouched and exercise both handoff paths.
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (text) => {
+          window.reviewText = text;
+        },
+      },
+    });
+  });
+  const review = button("复制验收请求");
+  await review.click();
+  await page.getByText(/已复制，请粘贴到 Codex/).waitFor();
+  const request = await page.evaluate(() => window.reviewText);
+  assert.match(
+    request,
+    /项目 [a-f0-9]{16} 的任务 [a-f0-9]{16}（工作包 [a-f0-9]{16}）/,
+  );
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = async () => {
+      throw Error("clipboard disabled");
+    };
+  });
+  await review.click();
+  assert.equal(
+    await page.getByLabel("请手动复制到 Codex 对话中验收").inputValue(),
+    request,
+  );
+  assert.equal(await button("Codex 验收").count(), 0);
+  await button("要求返工").click();
+  const revision = button("提交返工要求");
+  assert(await revision.isDisabled());
+  await page.getByLabel("返工要求", { exact: true }).fill("请补充年份");
+  page.once("dialog", (d) => d.dismiss());
+  await revision.click();
+  assert.equal(
+    await page.getByLabel("返工要求", { exact: true }).inputValue(),
+    "请补充年份",
+  );
+  const control = async (submit, action, feedback) => {
+    const response = page.waitForResponse((r) =>
+      r.url().endsWith("/api/missions/control"),
+    );
+    page.once("dialog", (d) => d.accept());
+    await submit.click();
+    const res = await response;
+    assert.equal(res.status(), 200);
+    const data = res.request().postDataJSON();
+    assert.equal(data.action, action);
+    assert.equal(data.feedback, feedback);
+    assert.equal(data.acknowledge_extra_cost, true);
+    assert(data.request_id && data.run_id && request.includes(data.run_id));
+    return data.request_id;
+  };
+  const revisionId = await control(revision, "revise", "请补充年份");
+  await page
+    .locator(".packageBody")
+    .getByText("请指定年份", { exact: true })
+    .waitFor();
+  assert.equal(await button("检查后继续").count(), 0);
+  await page.getByLabel("答复工作包").fill("2024");
+  const answerId = await control(button("发送答复并继续"), "resume", "2024");
+  assert.notEqual(answerId, revisionId);
+  await page
+    .locator(".packageBody")
+    .getByText(/补充 2024 年数据说明/)
+    .first()
+    .waitFor();
+  await review.waitFor();
   await page
     .locator(".djob")
     .filter({ hasText: "复核访谈中的混淆变量" })
@@ -154,7 +224,7 @@ try {
   await button("关闭").click();
   assert.deepEqual(errors, []);
   console.log(
-    "PASS browser: long mission goals at 9 viewport sizes, keyboard scrolling, report, acceptance, artifact, approval, demo, history and mobile.",
+    "PASS browser: 9 viewport sizes, keyboard scrolling, report, controller handoff, revision, package answer, artifact, approval, demo, history and mobile.",
   );
 } finally {
   await browser.close();

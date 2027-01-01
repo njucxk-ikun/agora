@@ -7,6 +7,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import hashlib
 
@@ -318,6 +319,7 @@ def write(root, spec, providers):
     folder = base(root)
     parent = folder.joinpath(*parts[:-1])
     target = folder.joinpath(*parts)
+    data = body.encode("utf-8")
     try:
         node = folder
         for part in parts[:-1]:
@@ -327,13 +329,18 @@ def write(root, spec, providers):
             raise ValueError(DENIED)
         if target.exists():
             check_node(target)
-        tmp = target.with_name(target.name + ".tmp")
-        tmp.write_text(body, encoding="utf-8")
-        tmp.replace(target)
+        # Use a unique sibling so concurrent writers never share a staging file.
+        file = tempfile.NamedTemporaryFile(dir=parent, delete=False)
+        tmp = Path(file.name)
+        try:
+            with file:
+                file.write(data)
+            tmp.replace(target)
+        finally:
+            tmp.unlink(missing_ok=True)
         check_node(target)
     except (OSError, UnicodeError, RuntimeError):
         raise ValueError("默认工作区写入失败。") from None
-    data = body.encode("utf-8")
     return {
         "path": "/".join(parts),
         "bytes": len(data),

@@ -109,9 +109,6 @@ class MissionControl(MissionKey):
     request_id: Request | None = None
 
 
-class DashboardAction(MissionKey):
-    action: Literal["pause", "cancel", "resume", "retry", "approve"]
-    run_id: Id | None = None
-    feedback: str = Field("", max_length=1500)
-    acknowledge_extra_cost: bool = False
-    request_id: Request | None = None
+class DashboardAction(MissionControl):
+    # Only the controller can accept the mission after reviewing the artifacts.
+    action: Literal["pause", "cancel", "resume", "retry", "approve", "revise"]

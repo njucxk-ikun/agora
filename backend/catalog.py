@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 from pydantic import Field
-from .contracts import Strict
+from .contracts import FileContent, Strict
 from .mission_contracts import (
     MissionStart,
     MissionStatus,
@@ -41,7 +41,7 @@ class Read(Tracked):
 class Write(Tracked):
     root: Id
     path: str = Field(min_length=1, max_length=500)
-    content: str = Field(min_length=1, max_length=200000)
+    content: FileContent
 
 
 class Search(Tracked):
@@ -192,7 +192,7 @@ TOOLS = {
     ),
     "work_order": (
         WorkOrder,
-        "以自然语言下达工作令。执行者可选 DeepSeek、Kimi 或本机 Codex CLI，Codex 负责最终验收。自动路由会将代码和软件任务优先交给 Codex CLI。省略工具时使用默认工具，省略目录且启用文件工具时使用默认工作区。显式空数组表示不授权。执行者不自动读取个人记忆，仅使用工作令和获准材料，可交付文本或补丁，不能直接运行命令。",
+        "用稳定 request_id 下达单报告工作令，交付 report.md。需要预算、自定义文件或多包时用 mission_start。执行者可选 DeepSeek、Kimi 或本机 Codex CLI，Codex 负责最终验收。自动路由优先将代码任务交给 Codex CLI。省略工具时使用默认工具，省略目录且启用文件工具时使用默认工作区。显式空数组表示不授权。执行者不自动读取个人记忆，只用获准材料，不能直接运行命令。",
     ),
     "memory_get": (
         MemoryScope,

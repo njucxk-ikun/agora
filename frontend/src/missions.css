@@ -99,6 +99,23 @@
   border: 1px solid #dfe8de;
   border-radius: 8px;
 }
+.missionFeedback,
+.missionCopy {
+  display: grid;
+  flex-basis: 100%;
+  min-width: 0;
+  font-size: 12px;
+  gap: 8px;
+  color: var(--green);
+}
+.missionFeedback textarea,
+.missionCopy textarea {
+  display: block;
+  margin-top: 5px;
+}
+.missionFeedback .row {
+  flex-wrap: wrap;
+}
 .missionDetail > .status,
 .missionChoice > .status {
   display: inline-flex;

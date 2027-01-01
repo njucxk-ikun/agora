@@ -332,6 +332,34 @@ class Service:
 
     async def start_work_order(self, spec: WorkOrder):
         self.archive.project(spec.project)
+
+        def legacy_spec(mid):
+            # v1.2.1 stored the resolved MissionStart fingerprint. Reconstruct
+            # it from the original selection without consulting today's config.
+            previous = self.runtime.get(spec.project, mid)
+            worker = (
+                previous["runs"][0]["worker"] if spec.worker == "auto" else spec.worker
+            )
+            return self._work_order_mission(spec, worker, previous=previous)
+
+        existing = self.runtime.ledger.replay(spec, legacy_spec=legacy_spec)
+        if existing:
+            m = self.runtime.get(spec.project, existing)
+        else:
+            worker = self._select_worker(spec)
+            mission = self._work_order_mission(spec, worker)
+            m = self.runtime.start(mission, order=spec)
+        result = mission_views.overview(m)
+        result["routing"] = {
+            "selected": m["runs"][0]["worker"],
+            "requested": spec.worker,
+            "reason": "沿用首次工作令的执行者。"
+            if existing
+            else "按任务类型、可用执行者和当前工作令选择执行者。",
+        }
+        return result
+
+    def _select_worker(self, spec):
         available = self.engine.providers.status()
         if spec.worker == "auto":
             code_task = any(
@@ -368,12 +396,14 @@ class Service:
                     "codex",
                 ]
             )
-            workers = fallback
-            worker = next((x for x in workers if available.get(x)), None)
+            worker = next((x for x in fallback if available.get(x)), None)
         else:
             worker = spec.worker if available.get(spec.worker) else None
         if not worker:
             raise ValueError("没有可用的 DeepSeek、Kimi 或 Codex 执行者。")
+        return worker
+
+    def _work_order_mission(self, spec, worker, *, previous=None):
         allowed = (
             spec.allowed_tools
             if spec.allowed_tools is not None
@@ -387,18 +417,20 @@ class Service:
         )
         roots = spec.root_ids
         if roots is None:
-            roots = (
-                [self._default_root(spec.project)]
-                if any(tool.startswith("files_") for tool in allowed)
-                else []
-            )
+            roots = []
+            if any(tool.startswith("files_") for tool in allowed):
+                roots = (
+                    previous["root_ids"]
+                    if previous is not None
+                    else [self._default_root(spec.project)]
+                )
         if not roots:
             allowed = [tool for tool in allowed if not tool.startswith("files_")]
         acceptance = spec.acceptance or [
             "完成工作令的核心结果",
             "说明依据、限制和未解决问题",
         ]
-        mission = MissionStart(
+        return MissionStart(
             project=spec.project,
             request_id=spec.request_id,
             goal=spec.goal,
@@ -423,10 +455,3 @@ class Service:
             confirm=spec.confirm,
             soft_budget=False,
         )
-        result = await mission_views.call(self.runtime, "mission_start", mission)
-        result["routing"] = {
-            "selected": worker,
-            "requested": spec.worker,
-            "reason": "按任务类型、可用执行者和当前工作令选择执行者。",
-        }
-        return result
